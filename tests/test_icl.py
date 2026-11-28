@@ -829,7 +829,9 @@ def test_missing_or_short_source_logs_stop_the_run_before_anything_is_written(tm
 
 def test_source_must_be_an_mda_arms_out_dir(tmp_path, source):
     icl_out = tmp_path / "icl"
-    run_icl_grid(icl_arm("llm"), [C0], [0], out_dir=icl_out, client=fake_client)
+    run_icl_grid(
+        icl_arm("llm"), [C0], [0], out_dir=icl_out, cache_dir=tmp_path / "c", client=fake_client
+    )
     with pytest.raises(GridError, match="not the out dir of an MDA arm"):
         Source.read(icl_out)
 
