@@ -1,0 +1,5 @@
+{
+  "description": "Hybrid with random design: the hybrid arm with each condition drawn at random instead of maximising V(a) (spec §8, App. B.4, Fig. 7)",
+  "proposer": "llm",
+  "config": {"design": "random"}
+}

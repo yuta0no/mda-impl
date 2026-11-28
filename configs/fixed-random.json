@@ -1,0 +1,5 @@
+{
+  "description": "Fixed library with random design: the 9 seed laws and no LLM call, each condition drawn at random instead of maximising V(a) (spec §8; not an arm of the paper)",
+  "proposer": "null",
+  "config": {"design": "random"}
+}

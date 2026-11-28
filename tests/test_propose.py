@@ -33,8 +33,8 @@ from mda.propose import (
     Proposal,
     Proposer,
     _load_template,
-    claude_proposer,
     correlated_input,
+    llm_proposer,
     map_index,
     render_prompt,
 )
@@ -1044,10 +1044,10 @@ def test_proposer_must_hold_the_config_of_its_cell():
 # The hybrid arm's client (spec §9)
 
 
-def test_claude_proposer_builds_its_client_from_the_config(monkeypatch, tmp_path: Path):
+def test_llm_proposer_builds_its_client_from_the_config(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     config = replace(DEFAULTS, llm_effort="low", llm_max_tokens=8000, llm_max_retries=1, n_new=3)
-    p = claude_proposer(
+    p = llm_proposer(
         config, call_prefix=PREFIX, cache_dir=tmp_path / "cache", transcript=tmp_path / "t.jsonl"
     )
     assert isinstance(p.llm, ClaudeLLM)
@@ -1055,12 +1055,12 @@ def test_claude_proposer_builds_its_client_from_the_config(monkeypatch, tmp_path
     assert p.llm._client.max_retries == 1
     assert p.llm.cache is not None and p.llm.cache.root == tmp_path / "cache"
     assert p.llm.transcript == tmp_path / "t.jsonl"
-    assert (p.call_prefix, p.config, p.n_calls) == (PREFIX, config, 0)
-    plain = claude_proposer(DEFAULTS, call_prefix=PREFIX)
+    assert (p.call_prefix, p.config, p.n_calls, p.llm.n_sent) == (PREFIX, config, 0, 0)
+    plain = llm_proposer(DEFAULTS, call_prefix=PREFIX)
     assert isinstance(plain.llm, ClaudeLLM)
     assert (plain.llm.cache, plain.llm.transcript) == (None, None)
     assert (plain.llm.effort, plain.llm.max_tokens) == ("medium", 16_000)
     assert plain.llm._client.max_retries == DEFAULTS.llm_max_retries
     # The model is the config's: one without pricing is refused
     with pytest.raises(ValueError, match="no pricing"):
-        claude_proposer(replace(DEFAULTS, llm_model="claude-unknown"), call_prefix=PREFIX)
+        llm_proposer(replace(DEFAULTS, llm_model="claude-unknown"), call_prefix=PREFIX)

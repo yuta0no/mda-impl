@@ -20,7 +20,7 @@ from mda.bench import World, WorldSpec, from_unit
 from mda.config import DEFAULTS
 from mda.hypothesis import HYPOTHESES_SCHEMA, Hypothesis, Param, parse_hypotheses
 from mda.library import SEED_LIBRARY
-from mda.llm import ClaudeLLM, LLMClient
+from mda.llm import LLMClient, make_llm
 from mda.pool import Origin, Pool
 from mda.posterior import bic_profiled, weights
 from mda.propose import SYSTEM_PROMPT, render_prompt
@@ -110,7 +110,9 @@ def main() -> None:
     parser.add_argument("command", choices=["count", "call"])
     args = parser.parse_args()
     load_dotenv()
-    llm = ClaudeLLM(cache_dir=ROOT / "cache", transcript=ROOT / "runs/smoke/transcript.jsonl")
+    llm = make_llm(
+        DEFAULTS, cache_dir=ROOT / "cache", transcript=ROOT / "runs/smoke/transcript.jsonl"
+    )
     {"count": count, "call": call}[args.command](llm)
 
 

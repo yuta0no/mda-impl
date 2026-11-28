@@ -26,6 +26,49 @@ cp .env.sample .env          # then set ANTHROPIC_API_KEY in .env
 - Add dependencies with `uv add <package>`, or `uv add --dev <package>` for dev tools, so that `uv.lock` stays in sync. CI installs with `uv sync --locked`, which fails if the lock file is out of date.
 - `src/mda/_vendor` is excluded from ruff and ty and kept identical to upstream (see [Upstream code defects](#upstream-code-defects)), so don't edit it.
 
+## Running the experiment
+
+`mda-impl run` runs one arm over a grid of worlds × seeds. Run it from the repository root: arms are read from `configs/<arm>.json`, logs are written to `runs/<arm>/`, and LLM replies are cached in `cache/`.
+
+```sh
+uv run mda-impl run --arm fixed --jobs 24                                # all 57 worlds × seeds 0,1,2
+uv run mda-impl run --arm fixed --worlds canonical --seeds 0             # the 9 canonical worlds
+uv run mda-impl run --arm fixed --worlds c0,c93 --out runs/try --jobs 2  # chosen worlds, another out dir
+```
+
+- **Worlds.** `--worlds` takes `all` (the default), `canonical` (9), `compound` (48), or a comma-separated list of world IDs. An ID can be shortened to its number, such as `c0` for `c0_michaelis_menten`.
+- **Parallelism.** `--jobs N` runs whole cells on `N` worker processes; the default of 1 runs them in-process. In the M1 run, with 24 jobs on a shared 48-core machine, the 171 fixed-library cells took 8 to 25 s each and 2 minutes in all.
+- **Output.** Each cell's log is `runs/<arm>/<world>/s<seed>.json` (`mda.run.RunLog`). `runs/<arm>/manifest.json` records the arm and its hash, and for each invocation the git commit, package versions, command line, worlds and seeds, and each cell's status. For an LLM arm it also records each cell's LLM calls, tokens and cost, and their totals over the invocation, which the command's last line prints too, such as `2 done, 0 skipped, 0 failed; LLM calls: 4 sent, 0 replayed from the cache, 23,200 input and 800 output tokens, $0.0131`. These are what that invocation sent and paid: a rerun that replays replies from the cache counts them as replayed, at no cost.
+- **Resuming.** Rerunning a command skips the cells whose log exists, so an interrupted grid resumes where it stopped. A cell that raises, such as on a network error, is reported, leaves no log and makes the command exit with status 1; rerun it to retry the failed cells.
+- **Changing an arm.** An out dir holds one arm. If the arm file has changed since the logs were written, the command refuses to run (status 2). Choose another `--out`, or move the old results away.
+- **Arm files.** An arm file holds a proposer kind and the `MDAConfig` fields that differ from the defaults, such as `{"proposer": "null", "config": {"design": "random"}}`. `--arm` also takes the path of an arm file, such as `--arm path/to/arm.json`.
+
+### The arms
+
+`configs/` holds four arms: the two pools crossed with the two ways of choosing the next condition.
+
+| Arm | Pool | Next condition | LLM calls |
+| --- | --- | --- | --- |
+| `fixed` | The 9 seed laws | CMA-ES maximising V(a), the paper's EIG design | None |
+| `fixed-random` | The 9 seed laws | Drawn at random | None |
+| `hybrid` | The 9 seed laws plus LLM proposals | CMA-ES maximising V(a) | Yes |
+| `hybrid-random` | The 9 seed laws plus LLM proposals | Drawn at random | Yes |
+
+A random-design arm is its CMA-ES arm with `"design": "random"`. In a cell, the two random-design arms observe the same 22 conditions: a random condition depends on the cell's seed and the step, not on the pool. `hybrid-random` makes its own LLM calls, under its own call IDs, so its initial pool is not that of `hybrid`. The paper has no `fixed-random` arm; its random-design control (Fig. 7) is `hybrid-random`.
+
+### The hybrid arm
+
+`configs/hybrid.json` is the primary arm: the 9 seed laws, plus laws proposed by Claude Haiku 5.5 at initialisation and when the fit is poor (proposer kind `"llm"`). It runs like the fixed arm:
+
+```sh
+uv run mda-impl run --arm hybrid --worlds c0,c93 --seeds 0 --jobs 2   # two cells
+uv run mda-impl run --arm hybrid --jobs 24                              # all 171 cells
+```
+
+- **Cost.** It calls the Claude API, which costs money (see [API cost](#api-cost)), and needs `ANTHROPIC_API_KEY` in `.env`. Try a few cells before the full grid: the manifest and the summary line give their tokens and cost. Without a key, the command stops (status 2) before any cell runs.
+- **Calls.** Each cell's calls are listed in its log and in `runs/hybrid/<world>/s<seed>.transcript.jsonl`. Every reply is cached under `cache/hybrid/<world>/s<seed>/`, so rerunning a cell of the same arm, even into another out dir, replays the replies instead of paying again.
+- **Another model.** Copy `configs/hybrid.json` to, say, `configs/hybrid-sonnet.json` with `"config": {"llm_model": "<model ID>"}`, and add that model's prices to `PRICING` in `src/mda/llm.py`; without them, the command stops with `no pricing known` (status 2) before any cell runs. Only `claude-haiku-5-5` is priced today. Each arm file has its own out dir, call IDs and cached replies, so the two arms never mix. The provider is the config field `llm_provider`, of which `"anthropic"` is the only value so far.
+
 
 ## API cost
 

@@ -38,7 +38,11 @@ def test_defaults_follow_spec():
     # D11
     assert c.n_query == 60
     # Spec §9, D6, D14, D15
-    assert (c.llm_model, c.llm_effort) == ("claude-haiku-5-5", "medium")
+    assert (c.llm_provider, c.llm_model, c.llm_effort) == (
+        "anthropic",
+        "claude-haiku-5-5",
+        "medium",
+    )
     assert (c.llm_max_tokens, c.llm_max_retries) == (16_000, 5)
     assert (c.max_attempts, c.structured_output, c.prompt_phase) == (3, True, True)
     assert MDAConfig() == DEFAULTS
@@ -158,7 +162,15 @@ OPTIONS = [f.name for f in fields(MDAConfig) if isinstance(f.type, TypeAliasType
 
 
 def test_options_are_the_literal_fields():
-    assert set(OPTIONS) == {"residual", "bic", "check", "design", "design_space", "llm_effort"}
+    assert set(OPTIONS) == {
+        "residual",
+        "bic",
+        "check",
+        "design",
+        "design_space",
+        "llm_provider",
+        "llm_effort",
+    }
 
 
 @pytest.mark.parametrize("name", OPTIONS)

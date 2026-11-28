@@ -7,14 +7,14 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import anthropic
 import httpx2
 import pytest
 from anthropic.types import Message
 
-from mda.config import DEFAULTS
+from mda.config import DEFAULTS, Provider
 from mda.hypothesis import HYPOTHESES_SCHEMA, parse_hypotheses
 from mda.llm import (
     FREE,
@@ -30,6 +30,7 @@ from mda.llm import (
     Request,
     StopReason,
     Usage,
+    make_llm,
 )
 
 HAIKU = PRICING["claude-haiku-5-5"]
@@ -360,11 +361,63 @@ def test_claude_default_client_takes_max_retries(monkeypatch: pytest.MonkeyPatch
     assert ClaudeLLM(max_retries=1)._client.max_retries == 1
 
 
+def test_claude_default_client_needs_credentials(monkeypatch, no_credentials):
+    with pytest.raises(ValueError, match="no Anthropic credentials: set ANTHROPIC_API_KEY"):
+        ClaudeLLM()
+    # A client passed in is the caller's, and not checked
+    assert ClaudeLLM(client=anthropic.Anthropic())._client.api_key is None
+    # Any credential the SDK takes will do, such as a bearer token
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "test-token")
+    assert ClaudeLLM()._client.auth_token == "test-token"
+
+
 def test_claude_unknown_model_needs_pricing():
     with pytest.raises(ValueError, match="no pricing"):
         ClaudeLLM("claude-unknown", client=FakeAPI().client())
     llm = ClaudeLLM("claude-unknown", client=FakeAPI().client(), pricing=FREE)
     assert llm.pricing == FREE
+
+
+# --- make_llm: the client of a config's provider ------------------------------------------------
+
+
+def test_make_llm_builds_a_claude_client_from_the_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")  # read when the client is built
+    monkeypatch.setitem(PRICING, "claude-test", FREE)
+    config = replace(
+        DEFAULTS, llm_model="claude-test", llm_effort="low", llm_max_tokens=8000, llm_max_retries=1
+    )
+    llm = make_llm(config, cache_dir=tmp_path / "cache", transcript=tmp_path / "t.jsonl")
+    assert isinstance(llm, ClaudeLLM)
+    assert (llm.model, llm.effort, llm.max_tokens) == ("claude-test", "low", 8000)
+    assert llm._client.max_retries == 1
+    assert llm.pricing == FREE
+    assert llm.cache is not None and llm.cache.root == tmp_path / "cache"
+    assert llm.transcript == tmp_path / "t.jsonl"
+    assert (llm.n_sent, llm.n_cached) == (0, 0)
+    plain = make_llm(DEFAULTS)
+    assert isinstance(plain, ClaudeLLM)
+    assert (plain.model, plain.effort, plain.max_tokens) == ("claude-haiku-5-5", "medium", 16_000)
+    assert plain._client.max_retries == DEFAULTS.llm_max_retries
+    assert (plain.cache, plain.transcript, plain.pricing) == (None, None, HAIKU)
+    # The model is the config's: one without pricing is refused
+    with pytest.raises(ValueError, match="no pricing"):
+        make_llm(replace(DEFAULTS, llm_model="claude-unknown"))
+
+
+def test_every_provider_of_the_config_has_a_client_of_that_provider(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # The config's value, the client's `provider` and so the reply-cache key cannot drift apart:
+    # a value added to `Provider` needs a client in `make_llm` whose `provider` is that value
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    providers = get_args(Provider.__value__)
+    assert DEFAULTS.llm_provider in providers
+    for provider in providers:
+        llm = make_llm(replace(DEFAULTS, llm_provider=provider))
+        assert type(llm).provider == llm.settings()["provider"] == provider
 
 
 # --- LLMClient as a new backend sees it -----------------------------------------------------------

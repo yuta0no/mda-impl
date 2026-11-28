@@ -7,7 +7,8 @@ one request and returns a `Reply`; the base class adds what every provider share
 - a JSONL transcript with one line per call, cache hits included;
 - running totals of token usage and cost.
 
-`ClaudeLLM` is the backend used in the experiments. `FakeLLM` returns scripted replies and
+`ClaudeLLM` is the backend used in the experiments, and `make_llm` builds the client of a config's
+provider: the one place where a provider becomes a client. `FakeLLM` returns scripted replies and
 is what tests use: no test calls a real API.
 """
 
@@ -26,12 +27,12 @@ from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any, ClassVar, assert_never
 
 import anthropic
 from anthropic.types import OutputConfigParam
 
-from mda.config import DEFAULTS, ClaudeEffort
+from mda.config import DEFAULTS, ClaudeEffort, MDAConfig
 
 type JSONSchema = dict[str, Any]
 
@@ -391,9 +392,10 @@ class ClaudeLLM(LLMClient):
         transcript: str | os.PathLike[str] | None = None,
     ) -> None:
         """`client` defaults to `anthropic.Anthropic(max_retries=max_retries)`, which reads the
-        API key from the environment. `pricing` defaults to the entry for `model` in `PRICING`.
-        Requests are not streamed, so the SDK rejects a `max_tokens` above about 21,000 with a
-        `ValueError` when the request is made."""
+        API key from the environment; if it finds no credentials, this raises `ValueError` rather
+        than the first request. A client passed in is not checked. `pricing` defaults to the entry
+        for `model` in `PRICING`. Requests are not streamed, so the SDK rejects a `max_tokens`
+        above about 21,000 with a `ValueError` when the request is made."""
         if pricing is None:
             if model not in PRICING:
                 raise ValueError(f"no pricing known for {model!r}; pass `pricing`")
@@ -402,9 +404,13 @@ class ClaudeLLM(LLMClient):
         self._model = model
         self.effort: ClaudeEffort = effort
         self.max_tokens = max_tokens
-        self._client = (
-            client if client is not None else anthropic.Anthropic(max_retries=max_retries)
-        )
+        if client is None:
+            client = anthropic.Anthropic(max_retries=max_retries)
+            if client.api_key is None and client.auth_token is None and client.credentials is None:
+                raise ValueError(
+                    "no Anthropic credentials: set ANTHROPIC_API_KEY, for example in .env"
+                )
+        self._client = client
 
     @property
     def model(self) -> str:
@@ -466,6 +472,33 @@ class ClaudeLLM(LLMClient):
         except anthropic.APIError as e:
             raise LLMError(f"Anthropic token count failed: {e}") from e
         return result.input_tokens
+
+
+def make_llm(
+    config: MDAConfig,
+    *,
+    cache_dir: str | os.PathLike[str] | None = None,
+    transcript: str | os.PathLike[str] | None = None,
+) -> LLMClient:
+    """The client of `config.llm_provider`, with the config's `llm_*` settings (spec §9).
+
+    `cache_dir` and `transcript` are passed to the client (D17). The client reads its API key
+    from the environment when it is built, and raises `ValueError` if there is none. It sends
+    nothing until it is called.
+    """
+    match config.llm_provider:
+        case "anthropic":
+            return ClaudeLLM(
+                config.llm_model,
+                effort=config.llm_effort,
+                max_tokens=config.llm_max_tokens,
+                max_retries=config.llm_max_retries,
+                cache_dir=cache_dir,
+                transcript=transcript,
+            )
+        case _:
+            # A provider added to `Provider` without a client fails the type check here
+            assert_never(config.llm_provider)
 
 
 # One item of a `FakeLLM` script: a reply text, a full `Reply`, or an exception to raise
