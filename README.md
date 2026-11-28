@@ -85,6 +85,21 @@ uv run mda-impl icl --arm icl-llm --worlds c0,c93 --seeds 0 --budgets 5,10,15,20
 - **Budgets.** `--budgets 5,10,15,20,25` forecasts at the paper's plotted budgets only, about a fifth of the forecasts. It changes the arm, so give it its own `--out`; a later run at every budget, into another out dir, replays the forecasts already made from the cache.
 - **Output.** As for `mda-impl run`: `runs/<arm>/<world>/s<seed>.json`, a manifest, transcripts, and cached replies under `cache/<arm>/`. An ICL log (`mda.icl.ICLLog`, `"schema": "icl/1"`) has, like a run log, `world`, `seed` and `steps`, each with `budget` and `eval.nmsle`, and also the observations used, the query conditions, each forecast's predictions, the conditions the LLM chose and how (`llm`, `retry` or `random`), and every LLM call with the error of each rejected reply. A failed forecast has no predictions and an nMSLE of `"inf"`.
 
+### The report
+
+`mda-impl report` reads the arms' out dirs under `runs/` and writes the numbers and figures to `reports/` (git-ignored, like `runs/`). It makes no API call, and leaves out, with a line saying so, whatever needs an arm that has no logs yet. An arm run to fewer budgets than a figure shows is drawn at the budgets it has, and has no contrast at a budget it did not reach.
+
+```sh
+uv run mda-impl report                                                 # everything the arms in runs/ allow
+uv run mda-impl report --fig6 fixed-random,fixed --out reports/try     # another pair for Fig. 6
+uv run mda-impl report --storyboard hybrid/c10/0 --storyboard-budgets 3-15
+```
+
+- **Output.** `summary.txt`, the lines it prints; `summary.json`, every number with its interval; and the figures `fig2a.png` (nMSLE against B, per arm), `fig2b.png` (the posterior storyboard of one cell), `fig6.png` (`hybrid` against `fixed`: nMSLE and pass rate) and `fig7.png` (CMA-ES against random design, per backend). `--format png,pdf` writes both formats.
+- **Numbers.** Pass rates at B = 15, 20 and 25 over all 171 cells, a missing log counting as a failure; the hybrid minus fixed pass rate at B = 15, over all worlds and over the 48 compound ones; and paired nMSLE ratios at B = 15, hybrid/fixed and CMA-ES/random. The paper's values are printed next to ours where it gives them.
+- **Aggregation.** nMSLE is averaged over the seeds of a world, then geometrically over worlds (Fig. 7: geometrically over cells), on the cells where every arm compared is finite at every budget shown. The paper's Fig. 2a cohort cannot be rebuilt, since it depends on LLM-AutoSciLab. Intervals are 95% percentile intervals over 5,000 world-bootstrap replicates; `--n-boot`, `--level` and `--boot-seed` change them, and `--ratio curve-ratio` the paired-ratio estimator. See spec §7, D19 and D21–D24.
+- **Arms.** An arm is the name of its out dir under `--runs`, or a path. The defaults are `--fig2a hybrid,icl-mda,icl-llm`, `--fig6 hybrid,fixed` and, for Fig. 7, the backends `BIC (fitted τ)=hybrid,hybrid-random`, `SMC=smc,smc-random` and `BIC, fixed library=fixed,fixed-random`; repeat `--fig7 LABEL=CMA,RANDOM` to choose others. Logs that are not `RunLog`s, such as the ICL baselines', are read for their nMSLE alone: they need `world`, `seed` and, per step, `budget` and `eval.nmsle`.
+
 
 ## API cost
 
