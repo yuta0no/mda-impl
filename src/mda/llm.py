@@ -392,9 +392,10 @@ class ClaudeLLM(LLMClient):
         transcript: str | os.PathLike[str] | None = None,
     ) -> None:
         """`client` defaults to `anthropic.Anthropic(max_retries=max_retries)`, which reads the
-        API key from the environment. `pricing` defaults to the entry for `model` in `PRICING`.
-        Requests are not streamed, so the SDK rejects a `max_tokens` above about 21,000 with a
-        `ValueError` when the request is made."""
+        API key from the environment; if it finds no credentials, this raises `ValueError` rather
+        than the first request. A client passed in is not checked. `pricing` defaults to the entry
+        for `model` in `PRICING`. Requests are not streamed, so the SDK rejects a `max_tokens`
+        above about 21,000 with a `ValueError` when the request is made."""
         if pricing is None:
             if model not in PRICING:
                 raise ValueError(f"no pricing known for {model!r}; pass `pricing`")
@@ -403,9 +404,13 @@ class ClaudeLLM(LLMClient):
         self._model = model
         self.effort: ClaudeEffort = effort
         self.max_tokens = max_tokens
-        self._client = (
-            client if client is not None else anthropic.Anthropic(max_retries=max_retries)
-        )
+        if client is None:
+            client = anthropic.Anthropic(max_retries=max_retries)
+            if client.api_key is None and client.auth_token is None and client.credentials is None:
+                raise ValueError(
+                    "no Anthropic credentials: set ANTHROPIC_API_KEY, for example in .env"
+                )
+        self._client = client
 
     @property
     def model(self) -> str:
@@ -478,7 +483,8 @@ def make_llm(
     """The client of `config.llm_provider`, with the config's `llm_*` settings (spec §9).
 
     `cache_dir` and `transcript` are passed to the client (D17). The client reads its API key
-    from the environment when it is built, and sends nothing until it is called.
+    from the environment when it is built, and raises `ValueError` if there is none. It sends
+    nothing until it is called.
     """
     match config.llm_provider:
         case "anthropic":

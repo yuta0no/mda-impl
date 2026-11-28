@@ -25,6 +25,10 @@ arm and `"llm"` for the hybrid arm.
   invocation as an entry of `runs`: git SHA, package versions, command line, worlds, seeds, and
   the outcome of each cell it ran. A resumed run adds an entry, so cells run under another
   commit stay visible.
+- For a cell whose proposer has an LLM client, the manifest also records the calls it sent and
+  those replayed from the reply cache, the tokens and the cost of the calls sent, and the run's
+  entry sums them over its cells. This is what that invocation sent and paid: a rerun that replays
+  the replies counts them as cached, at no cost.
 """
 
 import fcntl
@@ -42,7 +46,7 @@ import traceback
 from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from importlib import metadata
 from multiprocessing import get_context
@@ -51,6 +55,7 @@ from typing import Any
 
 from mda.bench import canonical_worlds, list_worlds
 from mda.config import MDAConfig
+from mda.llm import LLMClient
 from mda.propose import NullProposer, Proposer, llm_proposer
 from mda.run import RunLog, run_cell
 
@@ -120,7 +125,8 @@ PROPOSERS: dict[str, ProposerFactory] = {"null": _null, "llm": _llm}
 
 The factory runs in the worker process that runs the cell. It is sent there by reference, so for
 `jobs > 1` it must be a module-level function of an importable module: anything else raises
-`GridError` before a cell starts.
+`GridError` before a cell starts. It is also called once in this process before the cells start,
+for one of them, and the proposer dropped: a factory that raises there stops the run.
 """
 
 
@@ -188,6 +194,9 @@ class GridResult:
     done: tuple[Cell, ...]  # run, and the log written
     skipped: tuple[Cell, ...]  # already done by an earlier run
     failed: dict[Cell, str]  # each failed cell with its traceback
+    # The LLM totals of the cells run, as in the manifest's run entry, or None if no cell's
+    # proposer had an LLM client
+    llm: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
@@ -248,7 +257,8 @@ def run_grid(
 
     Raises `ValueError` for an unknown world, a negative seed or `jobs < 1`, and `GridError` when
     the out dir holds a manifest or a log of another arm, a log that cannot be read, or is in use
-    by another run. Either is raised before any cell starts.
+    by another run, or when the arm's proposer cannot be built, such as for a model without a
+    price. Either is raised before any cell starts.
     """
     unknown = [w for w in worlds if w not in list_worlds()]
     if unknown:
@@ -274,6 +284,16 @@ def run_grid(
     with _locked(out):
         manifest = _read_manifest(out, arm)
         todo, skipped = _plan(out, arm, cells)
+        contexts = [CellContext(arm.name, w, s, arm.config, out, cache) for w, s in todo]
+        if contexts:
+            # Build one cell's proposer here and drop it, so that a proposer that cannot be built
+            # stops the run now rather than failing every cell. Building sends and writes nothing
+            try:
+                factory(contexts[0])
+            except Exception as e:
+                raise GridError(
+                    f"arm {arm.name!r} cannot build its proposer: {type(e).__name__}: {e}"
+                ) from e
         run: dict[str, Any] = {
             "arm": arm.name,
             "started": _now(),
@@ -291,7 +311,6 @@ def run_grid(
         manifest["runs"].append(run)
         _write_atomic(out / MANIFEST, json.dumps(manifest, indent=2) + "\n")
 
-        contexts = [CellContext(arm.name, w, s, arm.config, out, cache) for w, s in todo]
         done: list[Cell] = []
         failed: dict[Cell, str] = {}
         say(
@@ -311,6 +330,10 @@ def run_grid(
                         failed[cell] = outcome.error
                         entry |= {"status": "failed", "error": outcome.error}
                         status = "FAILED: " + outcome.error.strip().splitlines()[-1]
+                    if outcome.llm is not None:
+                        entry["llm"] = outcome.llm
+                        totals = run.get("llm", {})
+                        run["llm"] = {k: totals.get(k, 0) + v for k, v in outcome.llm.items()}
                     run["cells"][f"{cell[0]}/s{cell[1]}"] = entry
                     _write_atomic(out / MANIFEST, json.dumps(manifest, indent=2) + "\n")
                     n = len(done) + len(failed)
@@ -318,7 +341,7 @@ def run_grid(
         finally:
             run["finished"] = _now()
             _write_atomic(out / MANIFEST, json.dumps(manifest, indent=2) + "\n")
-    return GridResult(tuple(done), tuple(skipped), failed)
+    return GridResult(tuple(done), tuple(skipped), failed, run.get("llm"))
 
 
 def _plan(out: Path, arm: Arm, cells: list[Cell]) -> tuple[list[Cell], list[Cell]]:
@@ -357,17 +380,32 @@ class _Outcome:
     seed: int
     seconds: float
     error: str | None  # the traceback of a failed cell
+    llm: dict[str, Any] | None = None  # `_llm_totals` of the cell's proposer
 
 
 def _run_task(factory: ProposerFactory, ctx: CellContext) -> _Outcome:
     """Run one cell and write its log; in a worker process, or in this one when `jobs` is 1."""
     start = time.perf_counter()
+    proposer, error = None, None
     try:
-        log = run_cell(ctx.world, ctx.seed, ctx.config, factory(ctx))
+        proposer = factory(ctx)
+        log = run_cell(ctx.world, ctx.seed, ctx.config, proposer)
         _write_atomic(ctx.log_path, log.to_json())
     except Exception:  # anything but an interrupt: the other cells go on
-        return _Outcome(ctx.world, ctx.seed, time.perf_counter() - start, traceback.format_exc())
-    return _Outcome(ctx.world, ctx.seed, time.perf_counter() - start, None)
+        error = traceback.format_exc()
+    # A cell that failed part-way has still spent what its client sent
+    return _Outcome(ctx.world, ctx.seed, time.perf_counter() - start, error, _llm_totals(proposer))
+
+
+def _llm_totals(proposer: Proposer | None) -> dict[str, Any] | None:
+    """The running totals of the proposer's LLM client, or None if it has none: the calls sent
+    and those answered from the reply cache, and the tokens and USD cost of the calls sent. A
+    reply replayed from the cache adds no tokens or cost."""
+    llm = getattr(proposer, "llm", None)
+    if not isinstance(llm, LLMClient):
+        return None
+    usage = asdict(llm.usage)
+    return {"calls_sent": llm.n_sent, "calls_cached": llm.n_cached, **usage, "cost_usd": llm.cost}
 
 
 def _outcomes(

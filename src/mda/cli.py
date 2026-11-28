@@ -8,7 +8,8 @@ meant to be the repository root: arms are read from `configs/<arm>.json`, logs g
 `runs/<arm>/`, and LLM replies are cached in `cache/`. The API key is read from `.env`.
 
 The exit status is 0 when every cell is done, 1 when a cell failed (rerun to retry it), and 2 for
-a usage error or an out dir that holds another arm's results.
+a usage error, an out dir that holds another arm's results, or an arm whose proposer cannot be
+built.
 """
 
 import argparse
@@ -93,6 +94,13 @@ def _run(args: argparse.Namespace, command: list[str]) -> int:
         progress=lambda line: print(line, file=sys.stderr, flush=True),
     )
     summary = f"{len(result.done)} done, {len(result.skipped)} skipped, {len(result.failed)} failed"
+    if result.llm is not None:  # what this invocation sent and paid; replayed replies are free
+        t = result.llm
+        tokens_in = t["input_tokens"] + t["cache_write_tokens"] + t["cache_read_tokens"]
+        summary += (
+            f"; LLM calls: {t['calls_sent']} sent, {t['calls_cached']} replayed from the cache, "
+            f"{tokens_in:,} input and {t['output_tokens']:,} output tokens, ${t['cost_usd']:.4f}"
+        )
     if result.ok:
         print(summary, file=sys.stderr)
         return 0

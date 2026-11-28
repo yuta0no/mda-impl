@@ -361,6 +361,16 @@ def test_claude_default_client_takes_max_retries(monkeypatch: pytest.MonkeyPatch
     assert ClaudeLLM(max_retries=1)._client.max_retries == 1
 
 
+def test_claude_default_client_needs_credentials(monkeypatch, no_credentials):
+    with pytest.raises(ValueError, match="no Anthropic credentials: set ANTHROPIC_API_KEY"):
+        ClaudeLLM()
+    # A client passed in is the caller's, and not checked
+    assert ClaudeLLM(client=anthropic.Anthropic())._client.api_key is None
+    # Any credential the SDK takes will do, such as a bearer token
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "test-token")
+    assert ClaudeLLM()._client.auth_token == "test-token"
+
+
 def test_claude_unknown_model_needs_pricing():
     with pytest.raises(ValueError, match="no pricing"):
         ClaudeLLM("claude-unknown", client=FakeAPI().client())

@@ -1,6 +1,7 @@
 import fcntl
 import hashlib
 import json
+import multiprocessing
 import os
 import pickle
 import re
@@ -31,7 +32,17 @@ from mda.grid import (
     run_grid,
     select_worlds,
 )
-from mda.llm import ClaudeLLM, FakeLLM, LLMError, Reply, Request, StopReason, Usage
+from mda.llm import (
+    ClaudeLLM,
+    FakeLLM,
+    LLMError,
+    Pricing,
+    Rates,
+    Reply,
+    Request,
+    StopReason,
+    Usage,
+)
 from mda.propose import CallRecord, LLMProposer, Proposal
 from mda.run import RunLog, run_cell
 
@@ -43,7 +54,7 @@ C0, C1 = "c0_michaelis_menten", "c1_competitive_inhibition"
 QUICK_FIELDS = {"n_active": 0, "n_starts": 1}
 QUICK = replace(DEFAULTS, **QUICK_FIELDS)
 ARM = Arm("quick", "null", QUICK)
-FAIL = "MDA_TEST_FAIL_CELL"  # names the cell, as "<world>/s<seed>", whose probe raises
+FAIL = "MDA_TEST_FAIL_CELL"  # names the cell, as "<world>/s<seed>", whose probe or fake LLM raises
 # A number of cells: each probe waits until that many probes have been built, so the cells can
 # only finish if that many run at once
 RENDEZVOUS = "MDA_TEST_RENDEZVOUS"
@@ -76,6 +87,9 @@ def probe(ctx: CellContext) -> Probe:
 
     It records where it ran, and the context it was given, in `<out>/probes/<world>-s<seed>.json`.
     The cell that `FAIL` names fails, and with `RENDEZVOUS` set, it waits for the other cells."""
+    if os.environ.get(RENDEZVOUS) and multiprocessing.parent_process() is None:
+        # The grid's check, in the test's process before the workers start: not a cell's run
+        return Probe(ctx.call_prefix)
     info = {
         "pid": os.getpid(),
         "blas": os.environ.get("OPENBLAS_NUM_THREADS"),
@@ -127,19 +141,27 @@ def fake_reply(request: Request) -> str:
     return json.dumps({"hypotheses": laws})
 
 
+PRICED = Pricing(Rates.standard(input=1.0, output=5.0))  # USD per million tokens
+
+
 def fake_llm(ctx: CellContext) -> LLMProposer:
     """The factory of the proposer kind "fake-llm": the "llm" kind's proposer over a `FakeLLM`.
 
-    The first request of a cell is cut at `max_tokens`, so its call is retried."""
+    The first request of a cell is cut at `max_tokens`, so its call is retried. The `k`-th request
+    of a cell uses `1000 k` input, 200 output, 300 cache-write and 4000 cache-read tokens, priced
+    at `PRICED`. In the cell that `FAIL` names, the second request raises `LLMError`."""
     sent: list[Request] = []
 
-    def respond(request: Request) -> str | Reply:
+    def respond(request: Request) -> Reply:
         sent.append(request)
+        if len(sent) == 2 and os.environ.get(FAIL) == f"{ctx.world}/s{ctx.seed}":
+            raise LLMError("connection reset (raised by a test)")
+        usage = Usage(1000 * len(sent), 200, 300, 4000)
         if len(sent) == 1:
-            return Reply('{"hypotheses": [', StopReason.MAX_TOKENS, Usage(), "fake")
-        return fake_reply(request)
+            return Reply('{"hypotheses": [', StopReason.MAX_TOKENS, usage, "fake")
+        return Reply(fake_reply(request), StopReason.END_TURN, usage, "fake")
 
-    llm = FakeLLM(respond, cache_dir=ctx.cache_dir, transcript=ctx.transcript)
+    llm = FakeLLM(respond, pricing=PRICED, cache_dir=ctx.cache_dir, transcript=ctx.transcript)
     return LLMProposer(llm, call_prefix=ctx.call_prefix, config=ctx.config)
 
 
@@ -157,6 +179,21 @@ def snapshot(root: Path) -> dict[str, bytes]:
     """Every file under `root` with its contents."""
     return {
         str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()
+    }
+
+
+def transcript_totals(out: Path, world: str, seed: int) -> dict:
+    """A cell's LLM totals as its transcript adds them up: a replayed reply counts as cached and
+    adds no tokens or cost."""
+    path = out / world / f"s{seed}.transcript.jsonl"
+    replies = [json.loads(line)["reply"] for line in path.read_text().splitlines()]
+    sent = [r for r in replies if not r["cached"]]
+    tokens = ("input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens")
+    return {
+        "calls_sent": len(sent),
+        "calls_cached": len(replies) - len(sent),
+        **{k: sum(r["usage"][k] for r in sent) for k in tokens},
+        "cost_usd": sum(r["cost"] for r in sent),
     }
 
 
@@ -585,6 +622,10 @@ def test_llm_arm_writes_its_calls_transcripts_and_cache_and_replays_them(tmp_pat
         assert [line["reply"]["stop_reason"] for line in lines][:2] == ["max_tokens", "end_turn"]
         assert not any(line["reply"]["cached"] for line in lines)
         calls[seed] = ids
+        # What the worker's client sent and paid, as the transcript adds it up
+        entry = manifest(a)["runs"][0]["cells"][f"{world}/s{seed}"]
+        assert entry["llm"] == pytest.approx(transcript_totals(a, world, seed))
+        assert entry["llm"]["calls_sent"] == len(ids) and entry["llm"]["cost_usd"] > 0
     assert max(len(ids) for ids in calls.values()) > 2  # an expansion asked for laws
     # One cache entry per call, under its call ID, and nothing else in the cache
     entries = sorted(p.parent.relative_to(cache).as_posix() for p in cache.rglob("*.json"))
@@ -616,10 +657,133 @@ def test_llm_arm_writes_its_calls_transcripts_and_cache_and_replays_them(tmp_pat
         lines = transcript(b, seed)
         assert [line["call_id"] for line in lines] == calls[seed]
         assert all(line["reply"]["cached"] for line in lines)
+        entry = manifest(b)["runs"][0]["cells"][f"{world}/s{seed}"]
+        assert entry["llm"] == pytest.approx(transcript_totals(b, world, seed))
+        assert (entry["llm"]["calls_sent"], entry["llm"]["calls_cached"]) == (0, len(lines))
         # The same replies, the unusable one included
         assert [line["reply"] for line in lines] == [
             {**line["reply"], "cached": True} for line in transcript(a, seed)
         ]
+
+
+TOKENS = ("input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens")
+
+
+def test_llm_arm_reports_each_cells_calls_tokens_and_cost(tmp_path, monkeypatch):
+    # The cell (C0, 1) fails on its second request, after paying for its first
+    monkeypatch.setitem(PROPOSERS, "fake-llm", fake_llm)
+    monkeypatch.setenv(FAIL, f"{C0}/s1")
+    a, b, cache = tmp_path / "a", tmp_path / "b", tmp_path / "cache"
+    arm = Arm("hybrid", "fake-llm", QUICK)
+    result = run_grid(arm, [C0, C1], [0, 1], out_dir=a, cache_dir=cache)
+    assert list(result.failed) == [(C0, 1)] and "LLMError" in result.failed[(C0, 1)]
+    run = manifest(a)["runs"][0]
+    for world, seed in ((C0, 0), (C0, 1), (C1, 0), (C1, 1)):
+        entry = run["cells"][f"{world}/s{seed}"]
+        assert entry["llm"] == pytest.approx(transcript_totals(a, world, seed))
+    failed = run["cells"][f"{C0}/s1"]
+    assert failed["status"] == "failed" and failed["llm"]["calls_sent"] == 1
+    assert failed["llm"]["input_tokens"] == 1000 and failed["llm"]["cost_usd"] > 0
+    # Each done cell sent the first request and its retry: 3000 input tokens, and so on
+    done = run["cells"][f"{C1}/s1"]["llm"]
+    assert {k: v for k, v in done.items() if k != "cost_usd"} == {
+        "calls_sent": 2,
+        "calls_cached": 0,
+        "input_tokens": 3000,
+        "output_tokens": 400,
+        "cache_write_tokens": 600,
+        "cache_read_tokens": 8000,
+    }
+    assert done["cost_usd"] == pytest.approx((3000 + 400 * 5 + 600 * 1.25 + 8000 * 0.1) / 1e6)
+    # The run's totals sum its cells, and the result carries them
+    keys = ["calls_sent", "calls_cached", *TOKENS, "cost_usd"]
+    assert run["llm"] == pytest.approx(
+        {k: sum(c["llm"][k] for c in run["cells"].values()) for k in keys}
+    )
+    assert run["llm"]["calls_sent"] == 7 and result.llm == run["llm"]
+
+    # A rerun into another out dir replays the replies: all cached, nothing sent or paid
+    monkeypatch.delenv(FAIL)
+    replay = run_grid(arm, [C0, C1], [0], out_dir=b, cache_dir=cache)
+    assert replay.ok and replay.llm == {
+        "calls_sent": 0,
+        "calls_cached": 4,
+        **dict.fromkeys(TOKENS, 0),
+        "cost_usd": 0.0,
+    }
+    again = manifest(b)["runs"][0]
+    assert again["llm"] == replay.llm
+    for world in (C0, C1):
+        assert again["cells"][f"{world}/s0"]["llm"] == transcript_totals(b, world, 0)
+
+
+# The pre-run check
+
+
+def test_arm_whose_proposer_cannot_be_built_is_refused_before_any_cell(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    ran = []
+    monkeypatch.setattr(mda.grid, "run_cell", lambda *args: ran.append(args))
+    arm = Arm("hybrid", "llm", replace(QUICK, llm_model="claude-unpriced-0"))
+    message = r"^arm 'hybrid' cannot build its proposer: ValueError: no pricing known for 'claude-unpriced-0'"
+    with pytest.raises(GridError, match=message):
+        run_grid(arm, [C0], [0, 1], out_dir=tmp_path, cache_dir=tmp_path / "cache")
+    assert ran == [] and sorted(p.name for p in tmp_path.iterdir()) == [".lock"]
+
+
+def test_refused_run_leaves_the_manifest_as_it_was(out, monkeypatch):
+    # The arm's proposer could be built when the out dir was filled, and cannot be now
+    def broken(ctx):
+        raise RuntimeError("no proposer today (raised by a test)")
+
+    monkeypatch.setitem(PROPOSERS, "null", broken)
+    before = snapshot(out)
+    with pytest.raises(GridError, match="arm 'quick' cannot build its proposer: RuntimeError"):
+        run_grid(ARM, [C0, C1], [0], out_dir=out)
+    assert snapshot(out) == before
+    # With nothing left to run, it is not built
+    assert run_grid(ARM, [C0], [0, 1], out_dir=out).skipped == ((C0, 0), (C0, 1))
+
+
+def test_llm_arm_without_credentials_is_refused_before_any_cell(
+    tmp_path, monkeypatch, no_credentials
+):
+    ran = []
+    monkeypatch.setattr(mda.grid, "run_cell", lambda *args: ran.append(args))
+    out = tmp_path / "out"
+    message = r"^arm 'hybrid' cannot build its proposer: ValueError: no Anthropic credentials"
+    with pytest.raises(GridError, match=message):
+        run_grid(Arm("hybrid", "llm", QUICK), [C0], [0, 1], out_dir=out, cache_dir=tmp_path / "c")
+    assert ran == [] and sorted(p.name for p in out.iterdir()) == [".lock"]
+
+
+def test_resumed_llm_arm_with_nothing_to_run_needs_no_credentials(
+    tmp_path, monkeypatch, no_credentials
+):
+    arm = Arm("hybrid", "llm", QUICK)
+    with monkeypatch.context() as m:  # the cells are run by a fake client
+        m.setattr(
+            mda.propose,
+            "make_llm",
+            lambda config, *, cache_dir, transcript: FakeLLM(fake_reply, transcript=transcript),
+        )
+        assert run_grid(arm, [C0], [0], out_dir=tmp_path).done == ((C0, 0),)
+    assert run_grid(arm, [C0], [0], out_dir=tmp_path) == GridResult((), ((C0, 0),), {})
+    assert len(manifest(tmp_path)["runs"]) == 2
+
+
+def test_factory_failing_for_a_later_cell_fails_that_cell_alone(tmp_path, monkeypatch):
+    def factory(ctx: CellContext) -> Probe:
+        if ctx.seed == 1:
+            raise ValueError("no proposer for this cell (raised by a test)")
+        return Probe(ctx.call_prefix)
+
+    monkeypatch.setitem(PROPOSERS, "flaky", factory)
+    result = run_grid(Arm("flaky", "flaky", QUICK), [C0], [0, 1, 2], out_dir=tmp_path)
+    assert result.done == ((C0, 0), (C0, 2)) and list(result.failed) == [(C0, 1)]
+    assert "no proposer for this cell" in result.failed[(C0, 1)]
+    entry = manifest(tmp_path)["runs"][0]["cells"][f"{C0}/s1"]
+    assert entry["status"] == "failed" and "llm" not in entry
 
 
 # The manifest
@@ -652,6 +816,10 @@ def test_manifest_records_the_arm_and_each_run(tmp_path, monkeypatch):
     statuses = {k: v["status"] for k, v in run["cells"].items()}
     assert statuses == {f"{C1}/s1": "done", f"{C0}/s1": "done"}
     assert all(v["seconds"] > 0 for v in run["cells"].values())
+    # No LLM client, so no LLM totals
+    assert "llm" not in run and all(
+        v.keys() == {"seconds", "status"} for v in run["cells"].values()
+    )
 
     # A resumed run under another commit adds its own entry and keeps the first
     monkeypatch.setattr(mda.grid, "_git_state", lambda: {"sha": "f" * 40, "dirty": False})
@@ -694,10 +862,55 @@ def test_cli_runs_a_two_cell_grid(tmp_path, monkeypatch, capsys):
     run = manifest(out)["runs"][0]
     assert (run["command"], run["worlds"], run["seeds"]) == (["mda-impl", *argv], [C0, C1], [1])
     assert (run["jobs"], run["cache_dir"]) == (1, "cache")
-    assert "2 done, 0 skipped, 0 failed" in capsys.readouterr().err
+    assert capsys.readouterr().err.splitlines()[-1] == "2 done, 0 skipped, 0 failed"
     # Run again, it resumes: nothing left to do
     assert mda.main(argv) == 0
-    assert "0 done, 2 skipped, 0 failed" in capsys.readouterr().err
+    assert capsys.readouterr().err.splitlines()[-1] == "0 done, 2 skipped, 0 failed"
+
+
+def test_cli_summary_reports_the_llm_calls_of_this_invocation(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(PROPOSERS, "fake-llm", fake_llm)
+    write_arm(tmp_path / "configs" / "h.json", proposer="fake-llm")
+    argv = ["run", "--arm", "h", "--worlds", "c0,c1", "--seeds", "0"]
+    # Per cell: 3000 + 600 + 8000 input and 400 output tokens, $0.00655
+    assert mda.main(argv) == 0
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "2 done, 0 skipped, 0 failed; LLM calls: 4 sent, 0 replayed from the cache, "
+        "23,200 input and 800 output tokens, $0.0131"
+    )
+    # Into another out dir, every reply is replayed, at no cost
+    assert mda.main([*argv, "--out", "again"]) == 0
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "2 done, 0 skipped, 0 failed; LLM calls: 0 sent, 4 replayed from the cache, "
+        "0 input and 0 output tokens, $0.0000"
+    )
+    # Nothing left to run: no LLM calls to report
+    assert mda.main(argv) == 0
+    assert capsys.readouterr().err.splitlines()[-1] == "0 done, 2 skipped, 0 failed"
+
+
+def test_cli_refuses_an_arm_whose_proposer_cannot_be_built(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    write_arm(tmp_path / "configs" / "h.json", proposer="llm", llm_model="claude-unpriced-0")
+    assert mda.main(["run", "--arm", "h", "--worlds", "c0", "--seeds", "0"]) == 2
+    assert capsys.readouterr().err == (
+        "mda-impl run: error: arm 'h' cannot build its proposer: ValueError: "
+        "no pricing known for 'claude-unpriced-0'; pass `pricing`\n"
+    )
+    assert not (tmp_path / "runs" / "h" / MANIFEST).exists()
+
+
+def test_cli_refuses_an_llm_arm_without_credentials(tmp_path, monkeypatch, capsys, no_credentials):
+    monkeypatch.chdir(tmp_path)
+    write_arm(tmp_path / "configs" / "h.json", proposer="llm")
+    assert mda.main(["run", "--arm", "h", "--worlds", "c0", "--seeds", "0"]) == 2
+    assert capsys.readouterr().err == (
+        "mda-impl run: error: arm 'h' cannot build its proposer: ValueError: "
+        "no Anthropic credentials: set ANTHROPIC_API_KEY, for example in .env\n"
+    )
+    assert not (tmp_path / "runs" / "h" / MANIFEST).exists()
 
 
 def test_cli_takes_an_arm_file_and_the_paths(tmp_path, monkeypatch):
