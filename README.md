@@ -71,7 +71,7 @@ uv run mda-impl run --arm hybrid --jobs 24                              # all 17
 
 ### The report
 
-`mda-impl report` reads the arms' out dirs under `runs/` and writes the numbers and figures to `reports/` (git-ignored, like `runs/`). It makes no API call, and leaves out, with a line saying so, whatever needs an arm that has no logs yet.
+`mda-impl report` reads the arms' out dirs under `runs/` and writes the numbers and figures to `reports/` (git-ignored, like `runs/`). It makes no API call, and leaves out, with a line saying so, whatever needs an arm that has no logs yet. An arm run to fewer budgets than a figure shows is drawn at the budgets it has, and has no contrast at a budget it did not reach.
 
 ```sh
 uv run mda-impl report                                                 # everything the arms in runs/ allow

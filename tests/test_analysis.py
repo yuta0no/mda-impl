@@ -10,9 +10,12 @@ import numpy as np
 import pytest
 
 from mda.analysis import (
+    BOOT_SEED,
     COMPOUND,
+    LEVEL,
     N_BOOT,
     ArmLogs,
+    Estimate,
     aggregate_nmsle,
     aggregate_pass,
     cohort,
@@ -28,6 +31,7 @@ from mda.analysis import (
     plot_fig7,
     plot_storyboard,
     report,
+    resolve_arm,
     storyboard,
     world_resamples,
 )
@@ -470,6 +474,61 @@ def test_cell_bootstrap_draws_worlds_and_pools_their_cells():
     np.testing.assert_allclose(est.hi, hi)
 
 
+def resampled(worlds, statistic, *, n_boot, seed, level):
+    """The world bootstrap written out for any statistic: draw worlds, then recompute the statistic
+    from the rows of each world drawn, a world drawn twice bringing its rows twice."""
+    names = sorted(set(worlds))
+    rows = {w: [i for i, v in enumerate(worlds) if v == w] for w in names}
+    draws = np.random.default_rng(seed).integers(0, len(names), size=(n_boot, len(names)))
+    reps = [statistic([rows[names[k]] for k in row]) for row in draws]
+    return np.quantile(np.array(reps), [(1 - level) / 2, (1 + level) / 2], axis=0)
+
+
+def test_pass_and_ratio_intervals_equal_resampling_worlds_and_recomputing():
+    """As for the nMSLE above, for the pass rate, the pass difference and both paired ratios, at
+    settings that are not the defaults: an estimator that ignored its replicates, its level or
+    its seed would not match."""
+    a, worlds = many_worlds(4)
+    rng = np.random.default_rng(3)
+    b = a * np.exp(rng.normal(0, 1, size=a.shape))
+    pa, pb = rng.random(a.shape) < 0.6, rng.random(a.shape) < 0.3
+    budgets = [3, 4, 5, 6]
+
+    def mean(x, groups):  # over the worlds drawn, of each world's mean over its seeds
+        return np.mean([x[g].mean(axis=0) for g in groups], axis=0)
+
+    cases = {
+        "pass rate": (
+            lambda **kw: aggregate_pass(pa, worlds, budgets, **kw),
+            lambda groups: mean(pa, groups),
+        ),
+        "pass difference": (
+            lambda **kw: pass_difference(pa, pb, worlds, budgets, **kw),
+            lambda groups: mean(pa, groups) - mean(pb, groups),
+        ),
+        "log-ratio": (
+            lambda **kw: paired_ratio(a, b, worlds, budgets, **kw),
+            lambda groups: np.exp(mean(np.log(a / b), groups)),
+        ),
+        "curve-ratio": (
+            lambda **kw: paired_ratio(a, b, worlds, budgets, method="curve-ratio", **kw),
+            lambda groups: np.exp(
+                np.mean([np.log(a[g].mean(axis=0) / b[g].mean(axis=0)) for g in groups], axis=0)
+            ),
+        ),
+    }
+    settings = {"n_boot": 300, "seed": 5, "level": 0.9}
+    for name, (estimator, statistic) in cases.items():
+        est = estimator(**settings)
+        lo, hi = resampled(worlds, statistic, **settings)
+        np.testing.assert_allclose(est.lo, lo, err_msg=name)
+        np.testing.assert_allclose(est.hi, hi, err_msg=name)
+        # Each setting changes the interval, so the match above depends on all three
+        for default in ({"n_boot": N_BOOT}, {"seed": BOOT_SEED}, {"level": LEVEL}):
+            other = estimator(**{**settings, **default})
+            assert not (np.allclose(other.lo, lo) and np.allclose(other.hi, hi)), (name, default)
+
+
 def test_one_world_gives_a_degenerate_interval():
     est = aggregate_nmsle(np.array([[0.1], [0.3]]), [C0, C0], [3], n_boot=100)
     assert est.at(3) == pytest.approx((0.2, 0.2, 0.2))
@@ -750,6 +809,294 @@ def test_report_with_no_arms_says_so_and_draws_nothing(tmp_path):
     )
 
 
+def test_arm_is_a_name_under_the_runs_dir_or_a_path():
+    assert resolve_arm("runs", "hybrid") == Path("runs/hybrid")
+    assert resolve_arm("runs", "elsewhere/hybrid") == Path("elsewhere/hybrid")
+    assert resolve_arm("runs", "./hybrid") == Path("hybrid")
+
+
+WORLDS = [*select_worlds("canonical")[:3], *select_worlds("compound")[:5]]
+SEEDS = [0, 1, 2]
+RUN_ARMS = ("hybrid", "hybrid-random", "fixed", "fixed-random")
+# One cell with an infinite error, at one budget, in two of the arms
+INFINITE = {("hybrid", WORLDS[4], 1): 7, ("fixed-random", WORLDS[6], 0): 4}
+
+
+@pytest.fixture(scope="module")
+def many_runs(tmp_path_factory) -> Path:
+    """A runs dir on 3 canonical and 5 compound worlds x 3 seeds, in which the errors and passes
+    differ from cell to cell, so that each number of a report depends on its cells and on the
+    bootstrap settings. Four arms of run logs, and an ICL-shaped one at five budgets. The fixed
+    arm lacks one log and has one of a seed outside the grid; `INFINITE` and one ICL cell are not
+    finite. The tests read it and do not change it."""
+    runs = tmp_path_factory.mktemp("many") / "runs"
+    rng = np.random.default_rng(2)
+    for name in RUN_ARMS:
+        for i, world in enumerate(WORLDS):
+            for seed in SEEDS:
+                nmsle = {b: float(np.exp(rng.normal(-3, 1))) for b in range(3, 26)}
+                if (name, world, seed) in INFINITE:
+                    nmsle[INFINITE[(name, world, seed)]] = math.inf
+                passed = {b for b in nmsle if rng.random() < (i + 1) / 9}
+                write_run_log(runs / name, run_log(world, seed, nmsle, passed))
+    cell_path(runs / "fixed", WORLDS[0], 2).unlink()
+    write_run_log(runs / "fixed", run_log(WORLDS[1], 7, {b: 0.1 for b in range(3, 26)}))
+    for world in WORLDS:
+        for seed in SEEDS:
+            curve: dict[int, float | str | None] = {
+                b: float(np.exp(rng.normal(-2, 1))) for b in (5, 10, 15, 20, 25)
+            }
+            if (world, seed) == (WORLDS[2], 0):
+                curve[20] = "inf"
+            write_icl_log(runs / "icl-mda", world, seed, curve)
+    return runs
+
+
+def same(got: dict[str, Any], want: Estimate) -> None:
+    """An estimate of a report's summary is `want`: budgets, values, interval and counts."""
+    assert got["budgets"] == list(want.budgets)
+    np.testing.assert_allclose(got["value"], want.value)
+    np.testing.assert_allclose(got["lo"], want.lo)
+    np.testing.assert_allclose(got["hi"], want.hi)
+    assert (got["n_cells"], got["n_worlds"]) == (want.n_cells, want.n_worlds)
+
+
+def test_each_number_of_the_report_is_its_estimator_on_its_cells_with_the_reports_settings(
+    many_runs, tmp_path, monkeypatch
+):
+    """Every estimate in the summary, recomputed here from the logs: the cells and budgets each
+    one is taken on, the ratio estimator, and the replicates, level and seed of its interval."""
+    import mda.analysis as analysis
+
+    draws: list[tuple[int, int]] = []
+    real = analysis.world_resamples
+
+    def spy(n_worlds, n_boot, seed):
+        draws.append((n_boot, seed))
+        return real(n_worlds, n_boot, seed)
+
+    boot: dict[str, Any] = {"n_boot": 400, "level": 0.5, "seed": 7}
+    at_default_level: dict[str, Any] = {**boot, "level": LEVEL}
+    control, headline, pass_budgets, fig2a_budgets = list(range(3, 13)), 10, [9, 12], [5, 10, 20]
+    backends = [("fitted", "hybrid", "hybrid-random"), ("library", "fixed", "fixed-random")]
+    with monkeypatch.context() as patch:
+        patch.setattr(analysis, "world_resamples", spy)
+        summary = report(
+            many_runs,
+            tmp_path / "out",
+            worlds=WORLDS,
+            seeds=SEEDS,
+            fig2a=["hybrid", "icl-mda"],
+            fig2a_budgets=fig2a_budgets,
+            fig6=("hybrid", "fixed"),
+            fig7=backends,
+            control_budgets=control,
+            storyboard_cell=None,
+            pass_budgets=pass_budgets,
+            headline_budget=headline,
+            ratio="curve-ratio",
+            formats=[],
+            say=lambda line: None,
+            **boot,
+        )
+    # Every interval drew its worlds with the report's replicates and seed
+    assert set(draws) == {(400, 7)}
+
+    def check(got: dict[str, Any], estimator, *args, **kwargs) -> None:
+        """`got` is the estimator's value at the report's settings, whose interval is not the one
+        at the default level: a report that dropped its level would not match."""
+        same(got, estimator(*args, **kwargs, **boot))
+        other = estimator(*args, **kwargs, **at_default_level)
+        assert not (np.allclose(got["lo"], other.lo) and np.allclose(got["hi"], other.hi))
+
+    def worlds_of(cells):
+        return [w for w, _ in cells]
+
+    cells = grid_cells(WORLDS, SEEDS)
+    arms = {name: load_arm(many_runs / name) for name in (*RUN_ARMS, "icl-mda")}
+    canonical = np.array([w in WORLDS[:3] for w, _ in cells])
+    assert summary["arms"]["fixed"]["logs"] == 23  # of its 24 logs, those of the grid
+
+    # Pass rates: over all cells, at the budgets asked for, with the counts of each kind of world
+    for name in RUN_ARMS:
+        passed = pass_values(arms[name], cells, pass_budgets)
+        rows = summary["pass_rates"][name]
+        assert list(rows) == pass_budgets
+        rate = aggregate_pass(passed, worlds_of(cells), pass_budgets, **boot)
+        wide = aggregate_pass(passed, worlds_of(cells), pass_budgets, **at_default_level)
+        for j, b in enumerate(pass_budgets):
+            assert rows[b]["passed"] == passed[:, j].sum()
+            assert rows[b]["cells"] == 24
+            assert rows[b]["canonical"] == [passed[canonical, j].sum(), 9]
+            assert rows[b][COMPOUND] == [passed[~canonical, j].sum(), 15]
+            assert rows[b]["rate"] == pytest.approx(rate.at(b))
+            assert rows[b]["rate"] != pytest.approx(wide.at(b))
+
+    # Fig. 2a: one cohort, each arm at the budgets it has
+    group = [arms["hybrid"], arms["icl-mda"]]
+    common = cohort(group, cells, fig2a_budgets)
+    assert summary["fig2a"]["cells"] == len(common) == 23
+    for arm in group:
+        values = nmsle_values(arm, common, fig2a_budgets)
+        check(
+            summary["fig2a"]["curves"][arm.name],
+            aggregate_nmsle,
+            values,
+            worlds_of(common),
+            fig2a_budgets,
+        )
+
+    # Fig. 6: nMSLE on the cohort of the two arms, pass rates over all cells, and the contrasts
+    # at the headline budget on the cells finite in both there
+    a, b = arms["hybrid"], arms["fixed"]
+    common = cohort([a, b], cells, control)
+    fig6 = summary["fig6"]
+    for arm in (a, b):
+        values = nmsle_values(arm, common, control)
+        check(fig6[f"nmsle_{arm.name}"], aggregate_nmsle, values, worlds_of(common), control)
+        passed = pass_values(arm, cells, control)
+        check(fig6[f"pass_{arm.name}"], aggregate_pass, passed, worlds_of(cells), control)
+    compound = [c for c, canon in zip(cells, canonical, strict=True) if not canon]
+    for subset, sub in (("all", cells), (COMPOUND, compound)):
+        check(
+            fig6[f"pass_difference_{subset}"],
+            pass_difference,
+            pass_values(a, sub, [headline]),
+            pass_values(b, sub, [headline]),
+            worlds_of(sub),
+            [headline],
+        )
+        pair = cohort([a, b], sub, [headline])
+        check(
+            fig6[f"ratio_{subset}"],
+            paired_ratio,
+            nmsle_values(a, pair, [headline]),
+            nmsle_values(b, pair, [headline]),
+            worlds_of(pair),
+            [headline],
+            method="curve-ratio",
+        )
+    assert len(common) == 22 < len(cohort([a, b], cells, [headline]))
+
+    # Fig. 7: one cohort for its four arms, geometric means over cells, and each backend's ratio
+    # at the headline budget on the cells finite in its two arms there
+    common = cohort([arms[name] for name in RUN_ARMS], cells, control)
+    assert summary["fig7"]["cells"] == len(common) == 21
+    for label, cma, rnd in backends:
+        entry = summary["fig7"]["backends"][label]
+        for key, name in (("cma_curve", cma), ("random_curve", rnd)):
+            values = nmsle_values(arms[name], common, control)
+            check(entry[key], aggregate_nmsle, values, worlds_of(common), control, how="cell")
+        pair = cohort([arms[cma], arms[rnd]], cells, [headline])
+        assert len(pair) > len(common)
+        check(
+            entry["ratio"],
+            paired_ratio,
+            nmsle_values(arms[cma], pair, [headline]),
+            nmsle_values(arms[rnd], pair, [headline]),
+            worlds_of(pair),
+            [headline],
+            method="curve-ratio",
+        )
+
+
+@pytest.fixture
+def short_runs(tmp_path) -> Path:
+    """The fixed arm stopped at B = 8; the hybrid arm and `fixed-random` ran to B = 25. The
+    hybrid arm passes in both worlds, the other two in C0 only."""
+    runs = tmp_path / "runs"
+    rng = np.random.default_rng(4)
+    for name, last in (("hybrid", 25), ("fixed", 8), ("fixed-random", 25)):
+        for world in (C0, C10):
+            for seed in (0, 1):
+                nmsle = {b: float(np.exp(rng.normal(-3, 1))) for b in range(3, last + 1)}
+                passed = set(nmsle) if name == "hybrid" or world == C0 else set()
+                write_run_log(runs / name, run_log(world, seed, nmsle, passed))
+    return runs
+
+
+def test_arm_run_to_fewer_budgets_is_drawn_at_the_budgets_it_has(short_runs, tmp_path, capsys):
+    """An arm that stopped before the last budget of Figs. 6 and 7 does not stop the report. It
+    did: the cohort asks an arm only for the budgets it has (D23), and the curves and the
+    contrasts then asked it for all of them."""
+    out = tmp_path / "out"
+    grid = ["--worlds", "c0,c10", "--seeds", "0,1", "--n-boot", "20"]
+    assert main(["report", "--runs", str(short_runs), "--out", str(out), *grid]) == 0
+    text = capsys.readouterr().out
+    summary = json.loads((out / "summary.json").read_text())
+    short, full = list(range(3, 9)), list(range(3, 16))
+    fig6 = summary["fig6"]
+    assert fig6["nmsle_fixed"]["budgets"] == fig6["pass_fixed"]["budgets"] == short
+    assert fig6["nmsle_hybrid"]["budgets"] == fig6["pass_hybrid"]["budgets"] == full
+    assert fig6["nmsle_fixed"]["n_cells"] == fig6["nmsle_hybrid"]["n_cells"] == 4
+    assert "  fixed: evaluated at B = 3..8 only; drawn there" in text
+    assert "hybrid: evaluated at" not in text
+    # No contrast at B = 15, where the fixed arm did not run: its pass rate there is not 0
+    assert "  no contrast at B=15: fixed not evaluated there" in text
+    assert not [k for k in fig6 if k.startswith(("pass_difference", "ratio"))]
+    library = summary["fig7"]["backends"]["BIC, fixed library"]
+    assert library["cma_curve"]["budgets"] == short
+    assert library["random_curve"]["budgets"] == full
+    assert "ratio" not in library
+    assert "  BIC, fixed library: no ratio at B=15: fixed not evaluated there" in text
+    assert (out / "fig6.png").stat().st_size > 0
+    assert (out / "fig7.png").stat().st_size > 0
+
+    # At a budget that both arms have, the contrasts are there
+    at8 = report(
+        short_runs,
+        tmp_path / "at8",
+        worlds=[C0, C10],
+        seeds=[0, 1],
+        storyboard_cell=None,
+        headline_budget=8,
+        n_boot=20,
+        formats=[],
+        say=lambda line: None,
+    )
+    assert at8["fig6"]["pass_difference_all"]["value"] == [pytest.approx(0.5)]
+    assert at8["fig6"]["ratio_all"]["budgets"] == [8]
+    assert at8["fig7"]["backends"]["BIC, fixed library"]["ratio"]["budgets"] == [8]
+
+
+def test_arm_evaluated_at_none_of_the_budgets_of_a_figure_is_not_drawn(short_runs, tmp_path):
+    lines: list[str] = []
+    grid: dict[str, Any] = {"worlds": [C0, C10], "seeds": [0, 1], "storyboard_cell": None}
+    summary = report(
+        short_runs,
+        tmp_path / "some",
+        control_budgets=[9, 11, 13, 30],
+        headline_budget=9,
+        n_boot=20,
+        formats=[],
+        say=lines.append,
+        **grid,
+    )
+    # The fixed arm stopped at B = 8: the other arms are drawn, where they ran, and it has no
+    # contrast. The lines name the budgets, which are not a range here
+    assert lines.count("  fixed: evaluated at none of B = 9, 11, 13, 30; not drawn") == 2
+    assert lines.count("  hybrid: evaluated at B = 9, 11, 13 only; drawn there") == 2
+    assert {k for k in summary["fig6"] if "fixed" in k} == set()
+    assert summary["fig6"]["nmsle_hybrid"]["budgets"] == [9, 11, 13]
+    assert "  no contrast at B=9: fixed not evaluated there" in lines
+    library = summary["fig7"]["backends"]["BIC, fixed library"]
+    assert "cma_curve" not in library and "ratio" not in library
+    assert library["random_curve"]["budgets"] == [9, 11, 13]
+
+    # No arm has the budgets: neither figure is drawn
+    lines.clear()
+    summary = report(
+        short_runs, tmp_path / "none", control_budgets=[30, 31], say=lines.append, **grid
+    )
+    assert "  no arm was evaluated at B = 30, 31; not drawn" in lines
+    # Only Fig. 2a, which has its own budgets, reports a cohort
+    assert [line.split(":")[0] for line in lines if "cohort" in line] == ["  cohort"]
+    assert summary["fig6"] == {} and summary["fig7"] == {"backends": {}}
+    assert set(summary["figures"]) == {"fig2a.png"}
+    assert not (tmp_path / "none" / "fig6.png").exists()
+    assert not (tmp_path / "none" / "fig7.png").exists()
+
+
 def test_cli_report_runs_on_a_runs_dir(runs, tmp_path, capsys):
     out = tmp_path / "out"
     status = main(
@@ -818,6 +1165,28 @@ def test_cli_report_runs_on_a_runs_dir(runs, tmp_path, capsys):
     assert set(summary["fig7"]["backends"]) == {"lib"}
     assert (out / "fig7.pdf").stat().st_size > 0
     assert "Fig. 2a" in capsys.readouterr().out
+
+
+def test_cli_report_passes_the_grid_the_pair_of_fig6_and_the_cell_of_the_storyboard(runs, tmp_path):
+    """The options that the test above leaves at their defaults, or at values that give the same
+    numbers as the defaults: here each one changes the summary."""
+    out = tmp_path / "out"
+    args = ["--worlds", "c10", "--seeds", "1", "--fig6", "fixed-random,fixed"]
+    args += ["--storyboard", "fixed-random/c10/1", "--n-boot", "20"]
+    assert main(["report", "--runs", str(runs), "--out", str(out), *args]) == 0
+    summary = json.loads((out / "summary.json").read_text())
+    s = summary["settings"]
+    assert (s["worlds"], s["seeds"], s["cells"]) == (1, [1], 1)
+    # One cell in the grid, of the four that each arm has a log for
+    assert summary["arms"]["fixed"]["logs"] == 1
+    assert summary["pass_rates"]["hybrid"]["15"]["cells"] == 1
+    assert summary["pass_rates"]["hybrid"]["15"]["canonical"] == [0, 0]
+    assert {"nmsle_fixed-random", "pass_fixed-random", "nmsle_fixed", "pass_fixed"} <= set(
+        summary["fig6"]
+    )
+    assert "pass_hybrid" not in summary["fig6"]
+    fig2b = summary["fig2b"]
+    assert (fig2b["arm"], fig2b["world"], fig2b["seed"]) == ("fixed-random", C10, 1)
 
 
 @pytest.mark.parametrize(

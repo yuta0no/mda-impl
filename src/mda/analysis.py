@@ -807,6 +807,14 @@ def _points(v: _Interval) -> str:
     return f"{100 * v[0]:+.1f} points ({100 * v[1]:+.1f} to {100 * v[2]:+.1f})"
 
 
+def _span(budgets: Sequence[int]) -> str:
+    """Budgets in a line of the report: `3..15` for a run of consecutive ones, else a list."""
+    b = list(budgets)
+    if len(b) > 2 and b == list(range(b[0], b[-1] + 1)):
+        return f"{b[0]}..{b[-1]}"
+    return ", ".join(map(str, b))
+
+
 def resolve_arm(runs_dir: str | os.PathLike[str], spec: str) -> Path:
     """The out dir of an arm given by name (`<runs>/<name>`) or by path (anything with a `/`)."""
     return Path(spec) if "/" in spec or os.sep in spec else Path(runs_dir) / spec
@@ -837,7 +845,9 @@ def report(
     """Every number and figure that the arms in `runs_dir` allow, written to `out_dir`.
 
     Arms are named by their out dir under `runs_dir`, or given as paths. An arm without logs is
-    left out of what needs it, with a line saying so. The text goes to `say` and to
+    left out of what needs it, with a line saying so. An arm is drawn at the budgets of a figure
+    at which it was evaluated, and a contrast at a budget where one of its two arms was not
+    evaluated is left out, with a line too (D23). The text goes to `say` and to
     `<out>/summary.txt`, the numbers to `<out>/summary.json`, the figures to `<out>/fig2a.<fmt>`,
     `fig2b.<fmt>`, `fig6.<fmt>` and `fig7.<fmt>`. Returns the summary.
 
@@ -1041,6 +1051,18 @@ def _strict(obj: Any) -> Any:
     return obj
 
 
+def _shown(r: _Report, arm: ArmLogs, budgets: Sequence[int]) -> tuple[int, ...]:
+    """The budgets of a figure at which `arm` is drawn: those of `budgets` at which it was
+    evaluated in some cell (D23). A line says so when they are not all of them, as for an arm run
+    with fewer experiments than the figure shows."""
+    at = evaluated_budgets(arm, budgets)
+    if not at:
+        r.line(f"  {arm.name}: evaluated at none of B = {_span(budgets)}; not drawn")
+    elif len(at) < len(budgets):
+        r.line(f"  {arm.name}: evaluated at B = {_span(at)} only; drawn there")
+    return at
+
+
 def _fig6(
     r: _Report,
     a: ArmLogs,
@@ -1057,27 +1079,35 @@ def _fig6(
     styles = styles_for([a.name, b.name])
     result: dict[str, Any] = {"figures": {}}
     worlds = [w for w, _ in cells]
+    shown = [_shown(r, arm, budgets) for arm in (a, b)]
     common = cohort([a, b], cells, budgets)
     nw = len({w for w, _ in common})
-    r.line(
-        f"  nMSLE cohort: {len(common)} of {len(cells)} cells in {nw} worlds, finite in both arms "
-        f"at every B in {budgets[0]}..{budgets[-1]}"
-    )
+    if any(shown):
+        r.line(
+            f"  nMSLE cohort: {len(common)} of {len(cells)} cells in {nw} worlds, finite in both "
+            f"arms at every B in {budgets[0]}..{budgets[-1]} at which the arm was evaluated"
+        )
     nmsle_series, pass_series = [], []
-    for arm in (a, b):
+    for arm, at in zip((a, b), shown, strict=True):
+        if not at:
+            continue
         label = FIG6_LABELS.get(arm.name, arm.name)
         if common:
-            est = aggregate_nmsle(
-                nmsle_values(arm, common, budgets), [w for w, _ in common], budgets, **boot
-            )
+            est = aggregate_nmsle(nmsle_values(arm, common, at), [w for w, _ in common], at, **boot)
             nmsle_series.append(Series(label, est, styles[arm.name]))
             result[f"nmsle_{arm.name}"] = est.to_dict()
-        pr = aggregate_pass(pass_values(arm, cells, budgets), worlds, budgets, **boot)
+        pr = aggregate_pass(pass_values(arm, cells, at), worlds, at, **boot)
         pass_series.append(Series(label, pr, styles[arm.name]))
         result[f"pass_{arm.name}"] = pr.to_dict()
 
-    # The contrasts at the headline budget: over all worlds and over the compound ones
-    for subset in ("all", COMPOUND):
+    # The contrasts at the headline budget: over all worlds and over the compound ones. There is
+    # none where an arm was not evaluated: its pass rate of 0 would be a run that stopped earlier
+    subsets: tuple[str, ...] = ("all", COMPOUND)
+    lacking = [arm.name for arm in (a, b) if not evaluated_budgets(arm, [headline])]
+    if lacking:
+        r.line(f"  no contrast at B={headline}: {' and '.join(lacking)} not evaluated there")
+        subsets = ()
+    for subset in subsets:
         sub = [c for c in cells if subset == "all" or c[0] in compound]
         if not sub:
             continue
@@ -1145,13 +1175,17 @@ def _fig7(
     if not present:
         r.line("  no backend has logs; not drawn")
         return result
-    group = [arms[n] for _, *pair in present for n in pair if n in arms]
-    common = cohort(group, cells, budgets)
+    names = list(dict.fromkeys(n for _, *pair in present for n in pair if n in arms))
+    shown = {n: _shown(r, arms[n], budgets) for n in names}
+    if not any(shown.values()):
+        r.line(f"  no arm was evaluated at B = {_span(budgets)}; not drawn")
+        return result
+    common = cohort([arms[n] for n in names], cells, budgets)
     nw = len({w for w, _ in common})
     r.line(
         f"  cohort: {len(common)} of {len(cells)} cells in {nw} worlds, finite in every arm "
-        f"drawn at every B in {budgets[0]}..{budgets[-1]}; lines are geometric means over cells "
-        "(Fig. 7 caption)"
+        f"drawn at every B in {budgets[0]}..{budgets[-1]} at which the arm was evaluated; lines "
+        "are geometric means over cells (Fig. 7 caption)"
     )
     if not common:
         r.line("  the cohort is empty; not drawn")
@@ -1162,14 +1196,21 @@ def _fig7(
     for label, cma, rnd in present:
         entry: dict[str, Any] = {"cma": cma, "random": rnd}
         for panel, name in (("cma", cma), ("random", rnd)):
-            if name in arms:
+            at = shown.get(name, ())
+            if at:
                 est = aggregate_nmsle(
-                    nmsle_values(arms[name], common, budgets), cw, budgets, how="cell", **boot
+                    nmsle_values(arms[name], common, at), cw, at, how="cell", **boot
                 )
                 panels[panel].append(Series(label, est, styles[label]))
                 entry[panel + "_curve"] = est.to_dict()
         if cma in arms and rnd in arms:
-            pair = cohort([arms[cma], arms[rnd]], cells, [headline])
+            lacking = [n for n in (cma, rnd) if not evaluated_budgets(arms[n], [headline])]
+            if lacking:
+                r.line(
+                    f"  {label}: no ratio at B={headline}: {' and '.join(lacking)} not evaluated "
+                    "there"
+                )
+            pair = [] if lacking else cohort([arms[cma], arms[rnd]], cells, [headline])
             if pair:
                 rat = paired_ratio(
                     nmsle_values(arms[cma], pair, [headline]),
