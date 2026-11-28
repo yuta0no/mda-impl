@@ -142,3 +142,43 @@ class MDAConfig:
 
 DEFAULTS = MDAConfig()
 """The primary arm. Keyword defaults across `mda` read their values from it."""
+
+
+@dataclass(frozen=True)
+class ICLConfig:
+    """The settings of the two ICL baselines that `MDAConfig` does not hold (spec §8, D16).
+
+    An ICL arm holds an `MDAConfig` too, for what it shares with MDA: the passive data, `n_active`,
+    `n_query`, the `llm_*` settings and `structured_output`. These fields are kept out of
+    `MDAConfig` so that adding them leaves the config, and so the hash, of every MDA arm unchanged.
+    """
+
+    # The budgets B at which the LLM forecasts the query set, in increasing order. None is every B
+    # from len(D0) to len(D0) + n_active, as for MDA; the paper's figure shows 5, 10, ..., 25
+    budgets: tuple[int, ...] | None = None
+    # Attempts per ICL request, a design or a forecast: one format-only retry, after which a
+    # design is a random condition and a forecast a failure (D16)
+    attempts: int = 2
+
+    def __post_init__(self) -> None:
+        if self.budgets is not None:
+            b = self.budgets
+            if not b or any(not isinstance(v, int) or v < 1 for v in b):
+                raise ValueError(f"budgets must be positive integers, got {b}")
+            if list(b) != sorted(set(b)):
+                raise ValueError(f"budgets must increase, without repeats, got {b}")
+        if not self.attempts > 0:
+            raise ValueError(f"attempts must be positive, got {self.attempts}")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {k: list(v) if isinstance(v, tuple) else v for k, v in asdict(self).items()}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "ICLConfig":
+        """The config that `to_dict` wrote. Missing fields take their defaults; unknown ones raise."""
+        fields: dict[str, Any] = {k: tuple(v) if isinstance(v, list) else v for k, v in d.items()}
+        return cls(**fields)
+
+
+ICL_DEFAULTS = ICLConfig()
+"""The ICL baselines as blueprint §10 plans them: a forecast at every budget."""

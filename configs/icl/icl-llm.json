@@ -1,0 +1,6 @@
+{
+  "description": "ICL (+LLM design): from D0, the LLM chooses each of the 22 further conditions, and forecasts the query set at every budget (spec §8, D16)",
+  "design": "llm",
+  "config": {},
+  "icl": {}
+}

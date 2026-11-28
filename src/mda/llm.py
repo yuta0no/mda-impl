@@ -30,7 +30,8 @@ from pathlib import Path
 from typing import Any, ClassVar, assert_never
 
 import anthropic
-from anthropic.types import OutputConfigParam
+from anthropic.types import Message, OutputConfigParam
+from anthropic.types.message_create_params import MessageCreateParamsNonStreaming
 
 from mda.config import DEFAULTS, ClaudeEffort, MDAConfig
 
@@ -276,6 +277,27 @@ class LLMClient(ABC):
         """The number of input tokens the request would use."""
         raise NotImplementedError(f"{type(self).__name__} cannot count tokens")
 
+    def cache_key(self, request: Request) -> str:
+        """The request's key in the reply cache, under its call ID: a hash of the provider
+        settings and the request (see `ReplyCache`)."""
+        return _hash({"settings": self.settings(), "request": asdict(request)})
+
+    # The Message Batches interface, used by `run_batch`. A provider without one leaves these
+    # unimplemented, and its requests go through `complete` alone
+
+    def _submit_batch(self, requests: dict[str, Request]) -> str:
+        """Submit the requests, keyed by custom ID, as one batch and return the batch's ID."""
+        raise NotImplementedError(f"{type(self).__name__} has no batch interface")
+
+    def _batch_ended(self, batch_id: str) -> bool:
+        """Whether the batch has ended, so that its results can be read."""
+        raise NotImplementedError(f"{type(self).__name__} has no batch interface")
+
+    def _batch_results(self, batch_id: str) -> dict[str, Reply | str]:
+        """The reply to each request of an ended batch, by custom ID, or why it has none.
+        `cost` and `cached` of the replies are ignored."""
+        raise NotImplementedError(f"{type(self).__name__} has no batch interface")
+
     def complete(
         self,
         system: str,
@@ -301,7 +323,7 @@ class LLMClient(ABC):
         if self.cache is None:
             return self._send_and_record(call_id, request, None)
 
-        key = _hash({"settings": self.settings(), "request": asdict(request)})
+        key = self.cache_key(request)
         # One call at a time per cache entry. Otherwise two threads making the same call would
         # both miss the cache and both send, paying twice and getting two different replies
         with self._exclusive(self.cache.path(call_id, key)):
@@ -425,18 +447,62 @@ class ClaudeLLM(LLMClient):
             config["format"] = {"type": "json_schema", "schema": schema}
         return config
 
+    def _params(self, request: Request) -> MessageCreateParamsNonStreaming:
+        """The Messages API parameters of a request, the same for one call and in a batch."""
+        return {
+            "model": self._model,
+            "max_tokens": self.max_tokens,
+            "system": request.system,
+            "messages": [{"role": "user", "content": request.user}],
+            "output_config": self._output_config(request.schema),
+        }
+
     def _send(self, request: Request) -> Reply:
         try:
-            message = self._client.messages.create(
-                model=self._model,
-                max_tokens=self.max_tokens,
-                system=request.system,
-                messages=[{"role": "user", "content": request.user}],
-                output_config=self._output_config(request.schema),
-            )
+            message = self._client.messages.create(**self._params(request))
         except anthropic.APIError as e:
             raise LLMError(f"Anthropic request failed: {e}") from e
+        return self._reply(message, message._request_id)
 
+    def _submit_batch(self, requests: dict[str, Request]) -> str:
+        try:
+            batch = self._client.messages.batches.create(
+                requests=[
+                    {"custom_id": custom_id, "params": self._params(request)}
+                    for custom_id, request in requests.items()
+                ]
+            )
+        except anthropic.APIError as e:
+            raise LLMError(f"Anthropic batch submission failed: {e}") from e
+        return batch.id
+
+    def _batch_ended(self, batch_id: str) -> bool:
+        try:
+            batch = self._client.messages.batches.retrieve(batch_id)
+        except anthropic.APIError as e:
+            raise LLMError(f"Anthropic batch {batch_id} could not be read: {e}") from e
+        return batch.processing_status == "ended"
+
+    def _batch_results(self, batch_id: str) -> dict[str, Reply | str]:
+        results: dict[str, Reply | str] = {}
+        try:
+            for item in self._client.messages.batches.results(batch_id):
+                r = item.result
+                if r.type == "succeeded":
+                    # A batch result has no request ID of its own; this names where it came from
+                    results[item.custom_id] = self._reply(r.message, f"{batch_id}/{item.custom_id}")
+                elif r.type == "errored":
+                    results[item.custom_id] = (
+                        f"errored: {r.error.error.type}: {r.error.error.message}"
+                    )
+                else:  # canceled or expired
+                    results[item.custom_id] = r.type
+        except anthropic.APIError as e:
+            raise LLMError(f"Anthropic batch {batch_id} results could not be read: {e}") from e
+        return results
+
+    def _reply(self, message: Message, request_id: str | None) -> Reply:
+        """The `Reply` of a Messages API response."""
         stop_reason, stop_detail = StopReason.OTHER, message.stop_reason
         if message.stop_reason in ("end_turn", "max_tokens", "refusal"):
             stop_reason, stop_detail = StopReason(message.stop_reason), None
@@ -456,7 +522,7 @@ class ClaudeLLM(LLMClient):
                 cache_read_tokens=u.cache_read_input_tokens or 0,
             ),
             model=message.model,
-            request_id=message._request_id,
+            request_id=request_id,
             stop_detail=stop_detail,
         )
 
@@ -538,6 +604,10 @@ class FakeLLM(LLMClient):
         else:
             self._respond = script
         self.requests: list[Request] = []
+        self.batch_polls = 0  # status checks that find a batch still in progress
+        self.batched: list[Request] = []  # the requests submitted in batches
+        self._batches: dict[str, dict[str, Reply | str]] = {}
+        self._polls: dict[str, int] = {}
 
     @property
     def model(self) -> str:
@@ -545,6 +615,9 @@ class FakeLLM(LLMClient):
 
     def _send(self, request: Request) -> Reply:
         self.requests.append(request)
+        return self._answer(request)
+
+    def _answer(self, request: Request) -> Reply:
         try:
             item = self._respond(request)
         except StopIteration:
@@ -556,6 +629,174 @@ class FakeLLM(LLMClient):
                 text=item, stop_reason=StopReason.END_TURN, usage=Usage(), model=self.model
             )
         return item
+
+    # A batch is answered from the script when it is submitted. `batched` records its requests,
+    # apart from `requests`; a scripted exception becomes that request's error. A batch ends at
+    # its `batch_polls + 1`-th status check, so that waiting can be tested
+
+    def _submit_batch(self, requests: dict[str, Request]) -> str:
+        batch_id = f"fakebatch_{len(self._batches) + 1}"
+        answers: dict[str, Reply | str] = {}
+        for custom_id, request in requests.items():
+            self.batched.append(request)
+            try:
+                answers[custom_id] = self._answer(request)
+            except Exception as e:
+                answers[custom_id] = f"errored: {e}"
+        self._batches[batch_id] = answers
+        self._polls[batch_id] = 0
+        return batch_id
+
+    def _batch_ended(self, batch_id: str) -> bool:
+        self._polls[batch_id] += 1
+        return self._polls[batch_id] > self.batch_polls
+
+    def _batch_results(self, batch_id: str) -> dict[str, Reply | str]:
+        if not self._batch_ended(batch_id):
+            raise LLMError(f"batch {batch_id} has not ended")
+        return dict(self._batches[batch_id])
+
+
+# The Message Batches API bills every token at half the price of a single request
+BATCH_DISCOUNT = 0.5
+# Requests per batch submitted by `run_batch`. The API takes up to 100,000 requests or 256 MB per
+# batch; an ICL forecast prompt is about 20 KB, so this keeps a batch near 100 MB
+MAX_BATCH_REQUESTS = 5_000
+
+
+@dataclass(frozen=True)
+class BatchCall:
+    """One request for `run_batch`: the call ID and request that `LLMClient.complete` would get."""
+
+    call_id: str
+    request: Request
+
+
+def run_batch(
+    llm: LLMClient,
+    calls: Iterable[BatchCall],
+    *,
+    state_dir: str | os.PathLike[str],
+    poll_interval: float = 60.0,
+    max_requests: int = MAX_BATCH_REQUESTS,
+    progress: Callable[[str], None] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Put the replies to `calls` in the client's reply cache through the provider's batch
+    interface, at `BATCH_DISCOUNT` of the price.
+
+    Each reply is stored under the call ID and cache key that `llm.complete` would use for the
+    same request, so a run that then makes these calls replays them from the cache. Calls already
+    cached are not sent. A request that the batch does not answer (errored, canceled or expired)
+    is left out of the cache, so the run sends it on its own at the full price. Unusable replies
+    (cut at `max_tokens`, refused) are cached, as `complete` caches them.
+
+    Each batch is recorded in `state_dir/<batch id>.json` as soon as it is submitted, with the call
+    ID and cache key of each of its requests. A batch that a killed run left unfinished is
+    therefore collected by the next call with the same `state_dir`, rather than paid for twice.
+    This polls every `poll_interval` seconds until every batch has ended; a batch can take up to
+    24 hours. Raises `LLMError` when the provider fails, and `NotImplementedError` for a client
+    without a batch interface.
+
+    Returns the totals of the replies stored: the batch IDs, `calls_batched` (replies stored),
+    `calls_failed` (requests left unanswered), the four token counts and `cost_usd`.
+    """
+    if llm.cache is None:
+        raise ValueError("run_batch fills the reply cache: the client needs a cache_dir")
+    cache = llm.cache
+    say = progress if progress is not None else (lambda _: None)
+    state = Path(state_dir)
+    state.mkdir(parents=True, exist_ok=True)
+
+    # Batches submitted by an earlier run and not yet collected
+    waiting = [
+        s
+        for p in sorted(state.glob("*.json"))
+        if (s := json.loads(p.read_text()))["status"] == "submitted"
+    ]
+    in_flight = {(r["call_id"], r["key"]) for s in waiting for r in s["requests"].values()}
+
+    todo: dict[tuple[str, str], Request] = {}
+    for call in calls:
+        key = llm.cache_key(call.request)
+        _check_call_id(call.call_id)
+        pair = (call.call_id, key)
+        if pair in in_flight or pair in todo or cache.get(call.call_id, key) is not None:
+            continue
+        todo[pair] = call.request
+    pairs = list(todo)
+    for start in range(0, len(pairs), max_requests):
+        chunk = pairs[start : start + max_requests]
+        requests = {f"r{i:05d}": todo[pair] for i, pair in enumerate(chunk)}
+        batch_id = llm._submit_batch(requests)
+        s = {
+            "batch_id": batch_id,
+            "status": "submitted",
+            "submitted": _now(),
+            "settings": llm.settings(),
+            "requests": {
+                custom_id: {"call_id": call_id, "key": key, "request": asdict(requests[custom_id])}
+                for custom_id, (call_id, key) in zip(requests, chunk, strict=True)
+            },
+        }
+        _write_json_atomic(state / f"{batch_id}.json", s)
+        waiting.append(s)
+        say(f"batch {batch_id}: {len(requests)} requests submitted")
+
+    totals: dict[str, Any] = {"batches": [], "calls_batched": 0, "calls_failed": 0}
+    usage, cost = Usage(), 0.0
+    for s in waiting:
+        batch_id = s["batch_id"]
+        while not llm._batch_ended(batch_id):
+            say(f"batch {batch_id}: in progress; checking again in {poll_interval:g} s")
+            sleep(poll_interval)
+        results = llm._batch_results(batch_id)
+        stored = failed = 0
+        for custom_id, r in s["requests"].items():
+            answer = results.get(custom_id, "no result")
+            if isinstance(answer, str):
+                failed += 1
+                continue
+            if cache.get(r["call_id"], r["key"]) is not None:
+                continue  # answered meanwhile by a run of its own; keep the reply it used
+            reply = replace(
+                answer, cost=llm.pricing.cost(answer.usage) * BATCH_DISCOUNT, cached=False
+            )
+            cache.put(
+                r["call_id"],
+                r["key"],
+                {
+                    "call_id": r["call_id"],
+                    "created": _now(),
+                    "settings": s["settings"],
+                    "request": r["request"],
+                    "reply": _reply_to_json(reply),
+                    "batch_id": batch_id,
+                },
+            )
+            stored += 1
+            usage += reply.usage
+            cost += reply.cost
+        _write_json_atomic(
+            state / f"{batch_id}.json",
+            {**s, "status": "collected", "collected": _now(), "stored": stored, "failed": failed},
+        )
+        totals["batches"].append(batch_id)
+        totals["calls_batched"] += stored
+        totals["calls_failed"] += failed
+        say(f"batch {batch_id}: ended; {stored} replies stored, {failed} requests unanswered")
+    return {**totals, **asdict(usage), "cost_usd": cost}
+
+
+def _write_json_atomic(path: Path, obj: Any) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(obj, f, indent=1)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
 
 
 def _hash(obj: Any) -> str:

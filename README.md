@@ -69,6 +69,22 @@ uv run mda-impl run --arm hybrid --jobs 24                              # all 17
 - **Calls.** Each cell's calls are listed in its log and in `runs/hybrid/<world>/s<seed>.transcript.jsonl`. Every reply is cached under `cache/hybrid/<world>/s<seed>/`, so rerunning a cell of the same arm, even into another out dir, replays the replies instead of paying again.
 - **Another model.** Copy `configs/hybrid.json` to, say, `configs/hybrid-sonnet.json` with `"config": {"llm_model": "<model ID>"}`, and add that model's prices to `PRICING` in `src/mda/llm.py`; without them, the command stops with `no pricing known` (status 2) before any cell runs. Only `claude-haiku-5-5` is priced today. Each arm file has its own out dir, call IDs and cached replies, so the two arms never mix. The provider is the config field `llm_provider`, of which `"anthropic"` is the only value so far.
 
+### The ICL baselines
+
+`mda-impl icl` runs one of the two in-context-learning baselines: the LLM forecasts each cell's 60 query rates from the observations alone, with no model, at every budget B from 3 to 25, and is scored by nMSLE. Their arm files are in `configs/icl/`. Like the hybrid arm, they call the Claude API and need `ANTHROPIC_API_KEY` in `.env`.
+
+```sh
+uv run mda-impl icl --arm icl-mda --source runs/hybrid --batch --jobs 24   # ICL (+MDA design), at half price
+uv run mda-impl icl --arm icl-llm --jobs 24                                # ICL (+LLM design)
+uv run mda-impl icl --arm icl-llm --worlds c0,c93 --seeds 0 --budgets 5,10,15,20,25 --out runs/icl-llm-try
+```
+
+- **ICL (+MDA design)** (`icl-mda`) replays the logs of an MDA arm's out dir, `--source`, by default `runs/hybrid` as in the paper: at budget B it sees the first B observations of the cell. The source must hold a log of every cell requested, so run the hybrid arm first. Each ICL log records the hash of the log it replayed, and a cell whose source log has changed since is refused, as an out dir of another arm is.
+- **ICL (+LLM design)** (`icl-llm`) starts from D0 and asks the LLM for each of the 22 further conditions. A reply that is not one condition inside the input bounds is asked again once, then replaced by a random condition.
+- **Batch.** With `--batch`, ICL (+MDA design) first sends the first attempt of every forecast through the Message Batches API, at half price, and waits for it (usually within an hour, at most 24 hours; `--poll` sets the seconds between checks). The replies go into the reply cache, so the cells then replay them and send only retries. Each batch is recorded in `<out>/batches/` as soon as it is submitted, so if the command is interrupted while waiting, rerunning it collects that batch instead of paying for it again. The summary line adds the batch's replies, tokens and cost.
+- **Budgets.** `--budgets 5,10,15,20,25` forecasts at the paper's plotted budgets only, about a fifth of the forecasts. It changes the arm, so give it its own `--out`; a later run at every budget, into another out dir, replays the forecasts already made from the cache.
+- **Output.** As for `mda-impl run`: `runs/<arm>/<world>/s<seed>.json`, a manifest, transcripts, and cached replies under `cache/<arm>/`. An ICL log (`mda.icl.ICLLog`, `"schema": "icl/1"`) has, like a run log, `world`, `seed` and `steps`, each with `budget` and `eval.nmsle`, and also the observations used, the query conditions, each forecast's predictions, the conditions the LLM chose and how (`llm`, `retry` or `random`), and every LLM call with the error of each rejected reply. A failed forecast has no predictions and an nMSLE of `"inf"`.
+
 
 ## API cost
 
