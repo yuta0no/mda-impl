@@ -39,7 +39,7 @@ This is `main` with `feat/fit`, `feat/library`, `feat/posterior`, `feat/design`,
 | `mda.run` | `run_cell` (Alg. 1), `RunLog` and its JSON format, `passive_design`, `query_set` | `feat/agent` |
 | `mda.grid` | `Arm`, the proposer registry `PROPOSERS` (`"null"` and `"llm"`) and `CellContext`, `run_grid` (parallel, resumable, with a manifest), `select_worlds` | `feat/runner` |
 | `mda.cli` | The `mda-impl` command: `mda-impl run` | `feat/runner` |
-| `configs/` | Arm files: `fixed.json`, the fixed-library arm, and `hybrid.json`, the hybrid arm | `feat/runner` |
+| `configs/` | Arm files: `fixed.json`, the fixed-library arm, and `hybrid.json`, the hybrid arm, each with its random-design twin, `fixed-random.json` and `hybrid-random.json` | `feat/runner` |
 | `prompts/chem_propose.txt` | The proposer prompt, verbatim from App. G.1 | — |
 | CI | pre-commit, ty, and pytest on Python 3.12 and 3.13 | `dev/ci` (#2), `dev/ty` (#3) |
 | Tooling | ty as a pre-commit hook, and the Development section of the README | `dev/ty-precommit` (#5) |
@@ -62,7 +62,7 @@ src/mda/
   smc.py        feat/smc          tempered-SMC evidence (control arm)
   icl.py        feat/icl          ICL (+MDA design) and ICL (+LLM design)
   analysis.py   feat/analysis     aggregation, world bootstrap, figures and tables
-configs/        arm files: fixed.json and hybrid.json (feat/runner, done); the other arms' (feat/smc, exp/chembench)
+configs/        arm files: fixed.json, hybrid.json and their random-design twins (feat/runner, done); the other arms' (feat/smc, exp/chembench)
 runs/, cache/   generated run logs and LLM replies; git-ignored
 ```
 
@@ -282,14 +282,14 @@ There are three tracks, which can proceed in parallel:
     - The manifest, `<out>/manifest.json`, records the arm once: `arm_hash`, `proposer`, `provider` (`config.llm_provider`), `model` (`config.llm_model`) and the full `config`. Then `runs` gets one entry per invocation: the arm name, start and finish times, the git SHA of the code's checkout and whether its tree was dirty, the versions of Python, `mda-impl` and its runtime dependencies, the command line, worlds, seeds, `jobs`, the cache dir, the number of cells skipped, and for each cell run its status, seconds and, if it failed, its traceback. A resumed run adds an entry and leaves the earlier ones as they were, so cells run under another commit stay visible. The manifest is written atomically at the start, after each cell and at the end, so a killed run keeps its entry with the cells done so far.
     - `select_worlds(spec)`: `all` (57), `canonical` (9), `compound` (48), or a comma-separated list of world IDs, which can be shortened to their number (`c0`).
   - `mda/cli.py`: the `mda-impl` command, through `mda.main`, which imports it when called. `mda-impl run --arm <name or path.json> --worlds all --seeds 0,1,2 --out runs/<arm> --cache-dir cache --jobs 1`, where every value shown is the default but the arm. It uses subcommands, so `mda-impl report` (`feat/analysis`) can join it. It loads `.env`, and a variable already set wins. Paths are relative to the current directory, the repository root. The exit status is 0 when every cell is done, 1 when a cell failed (rerun the same command to retry it), and 2 for a usage error or a refused out dir.
-  - `configs/fixed.json`, the fixed-library arm: proposer `"null"`, no config field changed. `configs/hybrid.json`, the hybrid arm: proposer `"llm"`, no config field changed. The README's "Running the experiment" section shows the commands.
+  - `configs/fixed.json`, the fixed-library arm: proposer `"null"`, no config field changed. `configs/hybrid.json`, the hybrid arm: proposer `"llm"`, no config field changed. `configs/fixed-random.json` and `configs/hybrid-random.json` are the same two arms with `design` set to `"random"`, which gives {CMA-ES, random design} × {fixed, hybrid}. The second is the paper's random-design control (Fig. 7); the first is not an arm of the paper. In a cell the two random-design arms observe the same conditions, as the paper's random arms do (Fig. 7 caption), because a random condition depends on the cell's seed and the step and not on the pool. The README's "Running the experiment" section shows the commands.
   - The LLM provider is chosen by a config field, `MDAConfig.llm_provider` (a `Provider` literal, only `"anthropic"` so far), never from the model's name. `mda.llm.make_llm(config, *, cache_dir=None, transcript=None)` builds the client of that provider with the config's `llm_*` fields, and is the one place where a provider becomes a client; `feat/icl` will use it too. Its dispatch ends in `assert_never`, so a provider added to `Provider` without a client fails `ty`. The value is the client's `provider`, which is part of the reply-cache key. The model is chosen by `llm_model` in the arm file, and needs an entry in `PRICING`. Adding the field changed `MDAConfig.to_dict()`, so logs written before it are refused as another config.
   - `tools/llm_check.py` builds its client with `make_llm(DEFAULTS, ...)`.
 
 - **Tests.** `tests/test_grid.py` covers the three cases planned for this branch, then the rest. Its cells stop after the initialisation (`n_active=0`, one random start per fit): the grid only moves logs around, and the seed still changes each log.
   - The CLI runs a 2-cell grid into the default out dir, and a rerun reports both cells as skipped.
   - Resume runs only the cells without a log, `run_cell` is not called for the others, and their logs are left byte for byte.
-  - Every arm file in `configs/` loads, `fixed.json` is the null proposer with the default config, and `hybrid.json` the `"llm"` proposer with the default config.
+  - Every arm file in `configs/` loads, `fixed.json` is the null proposer with the default config, and `hybrid.json` the `"llm"` proposer with the default config. `fixed-random.json` and `hybrid-random.json` are those two with only `design` changed, to `"random"`.
   - The logs written in this process and in two worker processes equal `run_cell(...).to_json()` byte for byte.
   - A test proposer kind, registered in the test module, is built in a worker process, not in the test's, with the cell's arm, world, seed, config, out dir and cache dir, its call prefix, log and transcript paths, and single-threaded BLAS. The environment of the test's process is restored afterwards.
   - A cell whose proposer raises `LLMError`, in a worker or in this process, is recorded with its traceback in the result and the manifest, leaves no log, and does not stop the other cells. The CLI then exits with 1, and the next run retries that cell alone.

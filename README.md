@@ -43,6 +43,19 @@ uv run mda-impl run --arm fixed --worlds c0,c93 --out runs/try --jobs 2  # chose
 - **Changing an arm.** An out dir holds one arm. If the arm file has changed since the logs were written, the command refuses to run (status 2). Choose another `--out`, or move the old results away.
 - **Arm files.** An arm file holds a proposer kind and the `MDAConfig` fields that differ from the defaults, such as `{"proposer": "null", "config": {"design": "random"}}`. `--arm` also takes the path of an arm file, such as `--arm path/to/arm.json`.
 
+### The arms
+
+`configs/` holds four arms: the two pools crossed with the two ways of choosing the next condition.
+
+| Arm | Pool | Next condition | LLM calls |
+| --- | --- | --- | --- |
+| `fixed` | The 9 seed laws | CMA-ES maximising V(a), the paper's EIG design | None |
+| `fixed-random` | The 9 seed laws | Drawn at random | None |
+| `hybrid` | The 9 seed laws plus LLM proposals | CMA-ES maximising V(a) | Yes |
+| `hybrid-random` | The 9 seed laws plus LLM proposals | Drawn at random | Yes |
+
+A random-design arm is its CMA-ES arm with `"design": "random"`. In a cell, the two random-design arms observe the same 22 conditions: a random condition depends on the cell's seed and the step, not on the pool. `hybrid-random` makes its own LLM calls, under its own call IDs, so its initial pool is not that of `hybrid`. The paper has no `fixed-random` arm; its random-design control (Fig. 7) is `hybrid-random`.
+
 ### The hybrid arm
 
 `configs/hybrid.json` is the primary arm: the 9 seed laws, plus laws proposed by Claude Haiku 5.5 at initialisation and when the fit is poor (proposer kind `"llm"`). It runs like the fixed arm:

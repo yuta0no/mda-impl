@@ -182,6 +182,12 @@ def test_every_arm_config_in_configs_loads():
     assert (hybrid.name, hybrid.proposer, hybrid.config) == ("hybrid", "llm", DEFAULTS)
     # The two share a config, so only the proposer kind tells their out dirs apart
     assert hybrid.digest != fixed.digest
+    # {CMA-ES, random design} x {fixed, hybrid}: a random-design arm is its CMA-ES arm with only
+    # the design changed
+    random = replace(DEFAULTS, design="random")
+    for name, cma in (("fixed-random", fixed), ("hybrid-random", hybrid)):
+        arm = Arm.load(ROOT / "configs" / f"{name}.json")
+        assert (arm.name, arm.proposer, arm.config) == (name, cma.proposer, random)
 
 
 def test_llm_kind_builds_the_cells_llm_proposer_without_sending(tmp_path, monkeypatch):
