@@ -1,9 +1,11 @@
 """The `mda-impl` command.
 
     mda-impl run --arm fixed --worlds all --seeds 0,1,2 --jobs 24
+    mda-impl report --runs runs --out reports
 
 `run` runs one arm over a grid of worlds × seeds with `mda.grid.run_grid`, and resumes where an
-earlier run with the same arm stopped. Paths are relative to the current directory, which is
+earlier run with the same arm stopped. `report` aggregates the arms' logs and draws the figures
+with `mda.analysis.report`. Paths are relative to the current directory, which is
 meant to be the repository root: arms are read from `configs/<arm>.json`, logs go to
 `runs/<arm>/`, and LLM replies are cached in `cache/`. The API key is read from `.env`.
 
@@ -43,6 +45,12 @@ def _parser() -> argparse.ArgumentParser:
         prog="mda-impl", description="Reproduce the MDA ChemBench experiment."
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    _add_run(commands)
+    _add_report(commands)
+    return parser
+
+
+def _add_run(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
     run = commands.add_parser(
         "run",
         help="run one arm over worlds x seeds, resuming an earlier run",
@@ -75,7 +83,6 @@ def _parser() -> argparse.ArgumentParser:
         "(default: 1)",
     )
     run.set_defaults(run=_run)
-    return parser
 
 
 def _run(args: argparse.Namespace, command: list[str]) -> int:
@@ -108,6 +115,187 @@ def _run(args: argparse.Namespace, command: list[str]) -> int:
         print(f"\n{world} s{seed} failed:\n{error}", file=sys.stderr)
     print(f"{summary}; rerun the same command to retry the failed cells", file=sys.stderr)
     return 1
+
+
+def _add_report(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    from mda import analysis as a  # light: matplotlib is imported when a figure is drawn
+
+    report = commands.add_parser(
+        "report",
+        help="aggregate the arms' run logs: pass rates, contrasts and Figs. 2a, 2b, 6 and 7",
+        description="Aggregate the run logs of the arms in a runs dir (spec §7) and draw the "
+        "figures. An arm is the name of its out dir under --runs, or a path. An arm without logs "
+        "is left out of what needs it, with a line saying so.",
+    )
+    report.add_argument(
+        "--runs", type=Path, default=Path("runs"), help="the arms' out dirs (default: runs)"
+    )
+    report.add_argument(
+        "--out", type=Path, default=Path("reports"), help="where to write (default: reports)"
+    )
+    report.add_argument(
+        "--worlds", default="all", help="the worlds of the grid, as for run (default: all)"
+    )
+    report.add_argument(
+        "--seeds", default="0,1,2", type=_seeds, help="the seeds of the grid (default: 0,1,2)"
+    )
+    report.add_argument(
+        "--fig2a",
+        type=_names,
+        default=list(a.FIG2A_ARMS),
+        help=f"the arms of Fig. 2a (default: {','.join(a.FIG2A_ARMS)})",
+    )
+    report.add_argument(
+        "--fig2a-budgets",
+        type=_budgets,
+        default=list(a.FIG2A_BUDGETS),
+        help="the budgets of Fig. 2a, as a list or a range such as 3-25 (default: 5,10,15,20,25)",
+    )
+    report.add_argument(
+        "--fig6",
+        type=_pair,
+        default=a.FIG6_ARMS,
+        help=f"the two arms of Fig. 6, A,B; contrasts are A minus B and A/B "
+        f"(default: {','.join(a.FIG6_ARMS)})",
+    )
+    report.add_argument(
+        "--fig7",
+        type=_backend,
+        action="append",
+        metavar="LABEL=CMA,RANDOM",
+        help="a backend of Fig. 7 and its CMA-ES and random-design arms; repeat for each "
+        "(default: " + "; ".join(f"{label}={c},{r}" for label, c, r in a.FIG7_BACKENDS) + ")",
+    )
+    report.add_argument(
+        "--control-budgets",
+        type=_budgets,
+        default=list(a.CONTROL_BUDGETS),
+        help="the budgets of Figs. 6 and 7 (default: 3-15)",
+    )
+    report.add_argument(
+        "--storyboard",
+        type=_cell,
+        default=a.STORYBOARD,
+        metavar="ARM/WORLD/SEED",
+        help="the cell of Fig. 2b (default: {}/{}/{})".format(*a.STORYBOARD),
+    )
+    report.add_argument(
+        "--storyboard-budgets",
+        type=_budgets,
+        default=list(a.STORYBOARD_BUDGETS),
+        help="the budgets of Fig. 2b (default: 3-15)",
+    )
+    report.add_argument(
+        "--budget",
+        type=int,
+        default=a.HEADLINE_BUDGET,
+        help=f"the budget of the paired contrasts (default: {a.HEADLINE_BUDGET})",
+    )
+    report.add_argument(
+        "--n-boot",
+        type=int,
+        default=a.N_BOOT,
+        help=f"world-bootstrap replicates (default: {a.N_BOOT})",
+    )
+    report.add_argument(
+        "--level", type=float, default=a.LEVEL, help=f"interval level (default: {a.LEVEL})"
+    )
+    report.add_argument(
+        "--boot-seed",
+        type=int,
+        default=a.BOOT_SEED,
+        help=f"seed of the bootstrap (default: {a.BOOT_SEED})",
+    )
+    report.add_argument(
+        "--ratio",
+        choices=["log-ratio", "curve-ratio"],
+        default="log-ratio",
+        help="paired ratios: the world mean of the seeds' log-ratios (D19, the default), or the "
+        "ratio of the two aggregated curves",
+    )
+    report.add_argument(
+        "--format",
+        type=_names,
+        default=["png"],
+        help="figure formats, such as png,pdf (default: png)",
+    )
+    report.set_defaults(run=_report)
+
+
+def _report(args: argparse.Namespace, command: list[str]) -> int:
+    from mda.analysis import FIG7_BACKENDS, report
+
+    report(
+        args.runs,
+        args.out,
+        worlds=select_worlds(args.worlds),
+        seeds=args.seeds,
+        fig2a=args.fig2a,
+        fig2a_budgets=args.fig2a_budgets,
+        fig6=args.fig6,
+        fig7=args.fig7 if args.fig7 is not None else FIG7_BACKENDS,
+        control_budgets=args.control_budgets,
+        storyboard_cell=args.storyboard,
+        storyboard_budgets=args.storyboard_budgets,
+        headline_budget=args.budget,
+        n_boot=args.n_boot,
+        level=args.level,
+        seed=args.boot_seed,
+        ratio=args.ratio,
+        formats=args.format,
+        say=print,
+    )
+    return 0
+
+
+def _names(text: str) -> list[str]:
+    names = [t.strip() for t in text.split(",") if t.strip()]
+    if not names:
+        raise argparse.ArgumentTypeError(f"not a comma-separated list: {text!r}")
+    return names
+
+
+def _pair(text: str) -> tuple[str, str]:
+    names = _names(text)
+    if len(names) != 2:
+        raise argparse.ArgumentTypeError(f"not two comma-separated arms: {text!r}")
+    return names[0], names[1]
+
+
+def _budgets(text: str) -> list[int]:
+    """A comma-separated list of budgets, each an integer or a range `a-b` (inclusive)."""
+    budgets: list[int] = []
+    try:
+        for token in _names(text):
+            lo, _, hi = token.partition("-")
+            budgets.extend(range(int(lo), int(hi or lo) + 1))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a list of budgets: {text!r}") from None
+    if not budgets:
+        raise argparse.ArgumentTypeError(f"no budget in {text!r}")
+    return sorted(set(budgets))
+
+
+def _backend(text: str) -> tuple[str, str, str]:
+    label, sep, arms = text.partition("=")
+    if not sep or not label.strip():
+        raise argparse.ArgumentTypeError(f"not LABEL=CMA,RANDOM: {text!r}")
+    cma, rnd = _pair(arms)
+    return label.strip(), cma, rnd
+
+
+def _cell(text: str) -> tuple[str, str, int]:
+    """`ARM/WORLD/SEED`, where the arm can be a path and the world a short ID such as c10."""
+    parts = text.rsplit("/", 2)
+    if len(parts) != 3 or not all(parts) or not parts[2].isdigit():
+        raise argparse.ArgumentTypeError(f"not ARM/WORLD/SEED: {text!r}")
+    try:
+        world = select_worlds(parts[1])
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+    if len(world) != 1:
+        raise argparse.ArgumentTypeError(f"not one world: {parts[1]!r}")
+    return parts[0], world[0], int(parts[2])
 
 
 def _seeds(text: str) -> list[int]:
