@@ -5,7 +5,8 @@ An arm is a proposer kind and an `MDAConfig`, read from a JSON file in `configs/
     {"description": "...", "proposer": "null", "config": {"n_starts": 4}}
 
 `config` holds the fields that differ from the defaults, and `description` is optional. The
-proposer kind is a key of `PROPOSERS`, which maps it to a factory.
+proposer kind is a key of `PROPOSERS`, which maps it to a factory: `"null"` for the fixed-library
+arm and `"llm"` for the hybrid arm.
 
 `run_grid` runs `run_cell` for every (world, seed) cell and writes its log to
 `<out>/<world>/s<seed>.json`, exactly the text of `RunLog.to_json`, with a manifest of the runs in
@@ -20,9 +21,10 @@ proposer kind is a key of `PROPOSERS`, which maps it to a factory.
   one arm, never a mix.
 - A cell that raises is recorded as failed, and the others go on. It leaves no log, so the next
   run retries it.
-- The manifest records the arm, its hash and the model ID once, and every invocation as an entry
-  of `runs`: git SHA, package versions, command line, worlds, seeds, and the outcome of each
-  cell it ran. A resumed run adds an entry, so cells run under another commit stay visible.
+- The manifest records the arm, its hash, the LLM provider and the model ID once, and every
+  invocation as an entry of `runs`: git SHA, package versions, command line, worlds, seeds, and
+  the outcome of each cell it ran. A resumed run adds an entry, so cells run under another
+  commit stay visible.
 """
 
 import fcntl
@@ -49,7 +51,7 @@ from typing import Any
 
 from mda.bench import canonical_worlds, list_worlds
 from mda.config import MDAConfig
-from mda.propose import NullProposer, Proposer
+from mda.propose import NullProposer, Proposer, llm_proposer
 from mda.run import RunLog, run_cell
 
 MANIFEST = "manifest.json"
@@ -103,8 +105,18 @@ def _null(ctx: CellContext) -> Proposer:
     return NullProposer()
 
 
-PROPOSERS: dict[str, ProposerFactory] = {"null": _null}
+def _llm(ctx: CellContext) -> Proposer:
+    return llm_proposer(
+        ctx.config, call_prefix=ctx.call_prefix, cache_dir=ctx.cache_dir, transcript=ctx.transcript
+    )
+
+
+PROPOSERS: dict[str, ProposerFactory] = {"null": _null, "llm": _llm}
 """The proposer kinds an arm file can name, each with the factory that builds it for one cell.
+
+- `"null"`: `NullProposer`, the seed library alone and no LLM call (the fixed-library arm).
+- `"llm"`: an `LLMProposer` over the client of the config's `llm_provider` and `llm_model`, with
+  the cell's call prefix, the shared reply cache and the cell's transcript (the hybrid arm).
 
 The factory runs in the worker process that runs the cell. It is sent there by reference, so for
 `jobs > 1` it must be a module-level function of an importable module: anything else raises
@@ -432,6 +444,7 @@ def _read_manifest(out: Path, arm: Arm) -> dict[str, Any]:
             "format": MANIFEST_FORMAT,
             "arm_hash": arm.digest,
             "proposer": arm.proposer,
+            "provider": arm.config.llm_provider,
             "model": arm.config.llm_model,
             "config": arm.config.to_dict(),
             "runs": [],

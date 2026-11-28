@@ -1,0 +1,5 @@
+{
+  "description": "Hybrid (primary): the 9 seed laws plus LLM initialisation and residual-directed expansion, every default (spec §8)",
+  "proposer": "llm",
+  "config": {}
+}

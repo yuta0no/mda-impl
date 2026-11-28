@@ -27,7 +27,7 @@ from mda.hypothesis import (
     normalise_expr,
     parse_hypotheses,
 )
-from mda.llm import ClaudeLLM, LLMClient
+from mda.llm import LLMClient, make_llm
 from mda.pool import Candidate
 
 type ProposalKind = Literal["init", "expand"]
@@ -409,24 +409,17 @@ def _new_hypotheses(
     return tuple(kept[:n])
 
 
-def claude_proposer(
+def llm_proposer(
     config: MDAConfig,
     *,
     call_prefix: str,
     cache_dir: str | os.PathLike[str] | None = None,
     transcript: str | os.PathLike[str] | None = None,
 ) -> LLMProposer:
-    """An `LLMProposer` over a `ClaudeLLM` built from the config's `llm_*` fields (spec §9).
+    """An `LLMProposer` over the client `make_llm` builds for the config (spec §9).
 
     For the hybrid arm. A client cannot be pickled, so with multiprocessing each worker calls
     this for its own cells. `cache_dir` and `transcript` are passed to the client (D17).
     """
-    llm = ClaudeLLM(
-        config.llm_model,
-        effort=config.llm_effort,
-        max_tokens=config.llm_max_tokens,
-        max_retries=config.llm_max_retries,
-        cache_dir=cache_dir,
-        transcript=transcript,
-    )
+    llm = make_llm(config, cache_dir=cache_dir, transcript=transcript)
     return LLMProposer(llm, call_prefix=call_prefix, config=config)

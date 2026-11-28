@@ -43,6 +43,19 @@ uv run mda-impl run --arm fixed --worlds c0,c93 --out runs/try --jobs 2  # chose
 - **Changing an arm.** An out dir holds one arm. If the arm file has changed since the logs were written, the command refuses to run (status 2). Choose another `--out`, or move the old results away.
 - **Arm files.** An arm file holds a proposer kind and the `MDAConfig` fields that differ from the defaults, such as `{"proposer": "null", "config": {"design": "random"}}`. `--arm` also takes the path of an arm file, such as `--arm path/to/arm.json`.
 
+### The hybrid arm
+
+`configs/hybrid.json` is the primary arm: the 9 seed laws, plus laws proposed by Claude Haiku 5.5 at initialisation and when the fit is poor (proposer kind `"llm"`). It runs like the fixed arm:
+
+```sh
+uv run mda-impl run --arm hybrid --worlds c0,c93 --seeds 0 --jobs 2   # two cells
+uv run mda-impl run --arm hybrid --jobs 24                              # all 171 cells
+```
+
+- **Cost.** It calls the Claude API, which costs money (see [API cost](#api-cost)), and needs `ANTHROPIC_API_KEY` in `.env`. Try a few cells before the full grid.
+- **Calls.** Each cell's calls are listed in its log and in `runs/hybrid/<world>/s<seed>.transcript.jsonl`. Every reply is cached under `cache/hybrid/<world>/s<seed>/`, so rerunning a cell of the same arm, even into another out dir, replays the replies instead of paying again.
+- **Another model.** Copy `configs/hybrid.json` to, say, `configs/hybrid-sonnet.json` with `"config": {"llm_model": "<model ID>"}`, and add that model's prices to `PRICING` in `src/mda/llm.py`; without them, every cell fails with `no pricing known`. Only `claude-haiku-5-5` is priced today. Each arm file has its own out dir, call IDs and cached replies, so the two arms never mix. The provider is the config field `llm_provider`, of which `"anthropic"` is the only value so far.
+
 
 ## API cost
 

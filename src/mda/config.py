@@ -6,7 +6,7 @@ hard-code them; their keyword defaults come from `DEFAULTS`, so a call that name
 the same one as the primary arm.
 
 This module imports nothing from `mda`, so every other module can import it. The option types
-(`Residual`, `Space`, ...) are defined here for the same reason.
+(`Residual`, `Space`, `Provider`, ...) are defined here for the same reason.
 """
 
 from dataclasses import asdict, dataclass, fields
@@ -17,6 +17,8 @@ type Bic = Literal["profiled", "fixed"]  # the noise scale of the BIC (spec §3)
 type Check = Literal["cached", "prequential"]  # the predictive-check variant (D5)
 type Design = Literal["cma", "random"]  # how the next condition is chosen (spec §6)
 type Space = Literal["raw", "log1p"]  # the space in which V(a) compares predictions (D9)
+# The LLM providers that `mda.llm.make_llm` has a client for (spec §9)
+type Provider = Literal["anthropic"]
 # Claude's effort levels (`output_config.effort`). Other providers name and scale theirs
 # differently, so a new backend defines its own
 type ClaudeEffort = Literal["low", "medium", "high", "xhigh", "max"]
@@ -72,6 +74,9 @@ class MDAConfig:
     n_query: int = 60  # size of the held-out query set of a (world, seed) cell (D11)
 
     # LLM (spec §9); read by `mda.llm` and the proposer
+    # Who serves `llm_model`, chosen here and never guessed from the model's name. It equals the
+    # client's `provider`, which is part of the reply-cache key
+    llm_provider: Provider = "anthropic"
     llm_model: str = "claude-haiku-5-5"
     llm_effort: ClaudeEffort = "medium"  # the paper's model ran at medium reasoning effort
     # Room for adaptive thinking plus a reply of up to 12 hypotheses. Thinking tokens count

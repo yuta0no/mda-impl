@@ -2,6 +2,8 @@ import fcntl
 import hashlib
 import json
 import os
+import pickle
+import re
 import shutil
 import subprocess
 import time
@@ -15,6 +17,7 @@ import scipy
 
 import mda
 import mda.grid
+import mda.propose
 from mda.bench import canonical_worlds, list_worlds
 from mda.config import DEFAULTS, MDAConfig
 from mda.grid import (
@@ -28,9 +31,9 @@ from mda.grid import (
     run_grid,
     select_worlds,
 )
-from mda.llm import LLMError
-from mda.propose import CallRecord, Proposal
-from mda.run import run_cell
+from mda.llm import ClaudeLLM, FakeLLM, LLMError, Reply, Request, StopReason, Usage
+from mda.propose import CallRecord, LLMProposer, Proposal
+from mda.run import RunLog, run_cell
 
 ROOT = Path(__file__).resolve().parents[1]
 C0, C1 = "c0_michaelis_menten", "c1_competitive_inhibition"
@@ -106,6 +109,40 @@ def with_probe(monkeypatch):
     monkeypatch.setitem(PROPOSERS, "probe", probe)
 
 
+def fake_reply(request: Request) -> str:
+    """A reply of the `N` laws the prompt asks for. The laws depend on the number of observations,
+    so an expansion adds new ones."""
+    match = re.search(r"Propose (\d+) distinct", request.user)
+    assert match is not None
+    b = request.user.count(" -> r0=")
+    params = [{"name": "k", "low": 1e-3, "high": 1e3}, {"name": f"K{b}", "low": 1e-3, "high": 1e3}]
+    laws = [
+        {
+            "name": f"pow{b}_{i}",
+            "expr": f"k * Enz * C_A**{i + 1} / (K{b} + C_A**{i + 1})",
+            "params": params,
+        }
+        for i in range(int(match.group(1)))
+    ]
+    return json.dumps({"hypotheses": laws})
+
+
+def fake_llm(ctx: CellContext) -> LLMProposer:
+    """The factory of the proposer kind "fake-llm": the "llm" kind's proposer over a `FakeLLM`.
+
+    The first request of a cell is cut at `max_tokens`, so its call is retried."""
+    sent: list[Request] = []
+
+    def respond(request: Request) -> str | Reply:
+        sent.append(request)
+        if len(sent) == 1:
+            return Reply('{"hypotheses": [', StopReason.MAX_TOKENS, Usage(), "fake")
+        return fake_reply(request)
+
+    llm = FakeLLM(respond, cache_dir=ctx.cache_dir, transcript=ctx.transcript)
+    return LLMProposer(llm, call_prefix=ctx.call_prefix, config=ctx.config)
+
+
 def write_arm(path: Path, proposer: str = "null", **config) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"proposer": proposer, "config": {**QUICK_FIELDS, **config}}))
@@ -134,13 +171,35 @@ def git(*args: str) -> str:
 
 def test_every_arm_config_in_configs_loads():
     paths = sorted((ROOT / "configs").glob("*.json"))
-    assert "fixed.json" in [p.name for p in paths]
+    assert {"fixed.json", "hybrid.json"} <= {p.name for p in paths}
     for path in paths:
         arm = Arm.load(path)
         assert arm.name == path.stem and arm.proposer in PROPOSERS
         assert arm.description
     fixed = Arm.load(ROOT / "configs" / "fixed.json")
     assert (fixed.proposer, fixed.config) == ("null", DEFAULTS)
+    hybrid = Arm.load(ROOT / "configs" / "hybrid.json")
+    assert (hybrid.name, hybrid.proposer, hybrid.config) == ("hybrid", "llm", DEFAULTS)
+    # The two share a config, so only the proposer kind tells their out dirs apart
+    assert hybrid.digest != fixed.digest
+
+
+def test_llm_kind_builds_the_cells_llm_proposer_without_sending(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")  # read when the client is built
+    config = replace(QUICK, llm_effort="low", llm_max_tokens=8000, llm_max_retries=1)
+    ctx = CellContext("hybrid", C1, 2, config, tmp_path / "out", tmp_path / "cache")
+    p = PROPOSERS["llm"](ctx)
+    assert isinstance(p, LLMProposer) and isinstance(p.llm, ClaudeLLM)
+    assert (p.llm.model, p.llm.effort, p.llm.max_tokens) == ("claude-haiku-5-5", "low", 8000)
+    assert p.llm._client.max_retries == 1
+    assert p.config is config  # the agent refuses a proposer of another config
+    assert p.call_prefix == f"hybrid/{C1}/s2"
+    assert p.llm.cache is not None and p.llm.cache.root == tmp_path / "cache"
+    assert p.llm.transcript == tmp_path / "out" / C1 / "s2.transcript.jsonl"
+    assert (p.n_calls, p.llm.n_sent, p.llm.n_cached) == (0, 0, 0)
+    assert list(tmp_path.iterdir()) == []
+    # Sent to a worker by reference
+    assert pickle.loads(pickle.dumps(PROPOSERS["llm"])) is PROPOSERS["llm"]
 
 
 def test_arm_file_holds_the_fields_that_differ_from_the_defaults(tmp_path):
@@ -488,6 +547,75 @@ def test_invalid_grid_is_rejected_before_anything_is_written(
     assert not (tmp_path / "out").exists()
 
 
+# An LLM arm
+
+
+def test_llm_arm_writes_its_calls_transcripts_and_cache_and_replays_them(tmp_path, monkeypatch):
+    # An arm named "hybrid" whose proposer is the "llm" kind's over a fake client, on two worker
+    # processes. Then the "llm" kind itself, its client swapped for one that cannot send, into a
+    # new out dir with the same cache: every reply is replayed
+    config = replace(QUICK, n_active=2, n_evals=9, n_init=2, n_new=2)
+    world, seeds = "c93_fractal_competitive", [0, 1]
+    a, b, cache = tmp_path / "a", tmp_path / "b", tmp_path / "cache"
+    monkeypatch.setitem(PROPOSERS, "fake-llm", fake_llm)
+    arm = Arm("hybrid", "fake-llm", config)
+    assert run_grid(arm, [world], seeds, out_dir=a, cache_dir=cache, jobs=2).ok
+
+    def transcript(out: Path, seed: int) -> list[dict]:
+        path = out / world / f"s{seed}.transcript.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+    calls = {}
+    for seed in seeds:
+        log = RunLog.from_json(cell_path(a, world, seed).read_text())
+        ids = [c.call_id for step in log.steps for c in step.llm_calls]
+        prefix = f"hybrid/{world}/s{seed}"
+        # The first attempt was cut at max_tokens and retried
+        assert ids == [f"{prefix}/call00/try1", f"{prefix}/call00/try2"] + [
+            f"{prefix}/call{k:02d}/try1" for k in range(1, len(ids) - 1)
+        ]
+        lines = transcript(a, seed)
+        assert [line["call_id"] for line in lines] == ids
+        assert [line["reply"]["stop_reason"] for line in lines][:2] == ["max_tokens", "end_turn"]
+        assert not any(line["reply"]["cached"] for line in lines)
+        calls[seed] = ids
+    assert max(len(ids) for ids in calls.values()) > 2  # an expansion asked for laws
+    # One cache entry per call, under its call ID, and nothing else in the cache
+    entries = sorted(p.parent.relative_to(cache).as_posix() for p in cache.rglob("*.json"))
+    assert entries == sorted(calls[0] + calls[1])
+    assert sorted(str(p.relative_to(a)) for p in a.rglob("*") if p.is_file()) == [
+        ".lock",
+        f"{world}/s0.json",
+        f"{world}/s0.transcript.jsonl",
+        f"{world}/s1.json",
+        f"{world}/s1.transcript.jsonl",
+        MANIFEST,
+    ]
+
+    def cannot_send(request: Request) -> str:
+        raise AssertionError("a reply in the cache was requested again")
+
+    monkeypatch.setattr(
+        mda.propose,
+        "make_llm",
+        lambda config, *, cache_dir, transcript: FakeLLM(
+            cannot_send, cache_dir=cache_dir, transcript=transcript
+        ),
+    )
+    before = snapshot(cache)
+    assert run_grid(Arm("hybrid", "llm", config), [world], seeds, out_dir=b, cache_dir=cache).ok
+    assert snapshot(cache) == before
+    for seed in seeds:
+        assert cell_path(b, world, seed).read_bytes() == cell_path(a, world, seed).read_bytes()
+        lines = transcript(b, seed)
+        assert [line["call_id"] for line in lines] == calls[seed]
+        assert all(line["reply"]["cached"] for line in lines)
+        # The same replies, the unusable one included
+        assert [line["reply"] for line in lines] == [
+            {**line["reply"], "cached": True} for line in transcript(a, seed)
+        ]
+
+
 # The manifest
 
 
@@ -498,6 +626,7 @@ def test_manifest_records_the_arm_and_each_run(tmp_path, monkeypatch):
         "format": 1,
         "arm_hash": ARM.digest,
         "proposer": "null",
+        "provider": "anthropic",
         "model": "claude-haiku-5-5",
         "config": QUICK.to_dict(),
     }
