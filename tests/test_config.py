@@ -6,7 +6,14 @@ from typing import TypeAliasType
 import jaxtyping
 import pytest
 
-from mda.config import DEFAULTS, ICL_DEFAULTS, ICLConfig, MDAConfig
+from mda.config import (
+    DEFAULTS,
+    ICL_DEFAULTS,
+    SCILAB_DEFAULTS,
+    ICLConfig,
+    MDAConfig,
+    ScilabConfig,
+)
 from mda.design import between_model_variance, cma_design
 from mda.fit import fit, relative_residuals, residuals, sigma
 from mda.llm import ClaudeLLM
@@ -212,3 +219,41 @@ def test_icl_config_round_trips_and_refuses_unknown_fields():
     assert ICLConfig.from_dict({}) == ICL_DEFAULTS
     with pytest.raises(TypeError):
         ICLConfig.from_dict({"n_query": 60})
+
+
+def test_scilab_defaults_follow_spec():
+    # The LLM-AutoSciLab baseline's own settings (App. B.3, D25-D28, blueprint §12), kept out of
+    # MDAConfig so that the MDA arms' hashes do not change
+    c = ScilabConfig()
+    assert c.budgets == (5, 10, 15, 20, 25)  # one independent run each (App. B.3)
+    assert c.batch_size == 5  # upstream's ChemBench budget runner (D25)
+    assert c.pysr_iterations == 800  # "one final 800-iteration PySR fit" (App. B.3)
+    assert c.selector == "common-validation"  # the paper's correction (App. B.3, D26)
+    assert c.attempts == 3  # upstream's client (D27)
+    assert c.show_world is False  # the prompts do not name the world (D28)
+    assert ScilabConfig() == SCILAB_DEFAULTS
+    assert [
+        f.name
+        for f in fields(ScilabConfig)
+        if f"c.{f.name}" not in inspect.getsource(test_scilab_defaults_follow_spec)
+    ] == []
+    assert not {f.name for f in fields(ScilabConfig)} & {f.name for f in fields(MDAConfig)}
+    assert not {f.name for f in fields(ScilabConfig)} - {"budgets", "attempts"} & {
+        f.name for f in fields(ICLConfig)
+    }
+
+
+def test_scilab_config_round_trips_and_refuses_unknown_fields():
+    c = ScilabConfig(budgets=(5, 10), selector="original", show_world=True)
+    assert json.loads(json.dumps(c.to_dict())) == {
+        "budgets": [5, 10],
+        "batch_size": 5,
+        "pysr_iterations": 800,
+        "selector": "original",
+        "attempts": 3,
+        "show_world": True,
+    }
+    assert ScilabConfig.from_dict(c.to_dict()) == c
+    assert ScilabConfig.from_dict({}) == SCILAB_DEFAULTS
+    with pytest.raises(TypeError):
+        ScilabConfig.from_dict({"n_query": 60})

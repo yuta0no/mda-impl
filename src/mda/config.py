@@ -19,6 +19,8 @@ type Design = Literal["cma", "random"]  # how the next condition is chosen (spec
 type Space = Literal["raw", "log1p"]  # the space in which V(a) compares predictions (D9)
 # The LLM providers that `mda.llm.make_llm` has a client for (spec §9)
 type Provider = Literal["anthropic"]
+# How the LLM-AutoSciLab baseline chooses its final law among its candidates (D26)
+type ScilabSelector = Literal["common-validation", "original"]
 # Claude's effort levels (`output_config.effort`). Other providers name and scale theirs
 # differently, so a new backend defines its own
 type ClaudeEffort = Literal["low", "medium", "high", "xhigh", "max"]
@@ -182,3 +184,65 @@ class ICLConfig:
 
 ICL_DEFAULTS = ICLConfig()
 """The ICL baselines as blueprint §10 plans them: a forecast at every budget."""
+
+
+@dataclass(frozen=True)
+class ScilabConfig:
+    """The settings of the LLM-AutoSciLab baseline that `MDAConfig` does not hold (spec §8,
+    D25-D29).
+
+    A SciLab arm holds an `MDAConfig` too, for what it shares with MDA: `n_query`, the `llm_*`
+    settings and `structured_output`. These fields are kept out of `MDAConfig` for the reason
+    `ICLConfig`'s are: adding them there would change the hash of every MDA arm.
+    """
+
+    # The budgets B, in increasing order. Each is an independent run of the whole pipeline that
+    # collects exactly B observations of its own, without D0 (App. B.3)
+    budgets: tuple[int, ...] = (5, 10, 15, 20, 25)
+    # Experiments per outer iteration: one LLM proposal, then this many conditions. Upstream's
+    # ChemBench budget runner uses 5 (`--max-per-iter`), which the paper's account of the warm
+    # sweeps implies (D25)
+    batch_size: int = 5
+    # Iterations of the one PySR fit that ends a run (App. B.3)
+    pysr_iterations: int = 800
+    # "common-validation": every candidate law is scored on one validation split, the paper's
+    # correction and the curve of Fig. 2a. "original": upstream's selector, which compares a
+    # power law's training score with the other candidates' validation scores (App. B.3, D26)
+    selector: ScilabSelector = "common-validation"
+    # Attempts per LLM call, as upstream's client makes (`max_retries`). After them, a proposal
+    # that is still unusable fails the run of that budget (D27)
+    attempts: int = 3
+    # Whether the prompts name the world, as upstream's do: its ID names the mechanism, such as
+    # `c10_mm_competitive_arrhenius` (D28)
+    show_world: bool = False
+
+    def __post_init__(self) -> None:
+        b = self.budgets
+        if not b or any(not isinstance(v, int) or isinstance(v, bool) for v in b):
+            raise ValueError(f"budgets must be integers, got {b}")
+        if list(b) != sorted(set(b)):
+            raise ValueError(f"budgets must increase, without repeats, got {b}")
+        # Upstream's learner fits nothing on fewer than 5 observations
+        if b[0] < 5:
+            raise ValueError(f"budgets must be at least 5, got {b}")
+        for name in ("batch_size", "pysr_iterations", "attempts"):
+            if not getattr(self, name) > 0:
+                raise ValueError(f"{name} must be positive, got {getattr(self, name)}")
+        allowed = get_args(ScilabSelector.__value__)
+        if self.selector not in allowed:
+            raise ValueError(f"selector must be one of {allowed}, got {self.selector!r}")
+        if not isinstance(self.show_world, bool):
+            raise ValueError(f"show_world must be true or false, got {self.show_world!r}")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {k: list(v) if isinstance(v, tuple) else v for k, v in asdict(self).items()}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "ScilabConfig":
+        """The config that `to_dict` wrote. Missing fields take their defaults; unknown ones raise."""
+        fields: dict[str, Any] = {k: tuple(v) if isinstance(v, list) else v for k, v in d.items()}
+        return cls(**fields)
+
+
+SCILAB_DEFAULTS = ScilabConfig()
+"""The LLM-AutoSciLab baseline as the paper ran it (App. B.3), with our defaults D25-D29."""
