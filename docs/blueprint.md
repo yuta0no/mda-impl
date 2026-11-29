@@ -9,7 +9,7 @@ This blueprint lists what remains to reproduce the Model Discovery Agent (MDA) e
 - both ICL baselines;
 - the LLM-AutoSciLab baseline, rerun at $B \in \{5, 10, 15, 20, 25\}$ (Fig. 2a);
 - pass rates and nMSLE curves that can be compared with the paper;
-- a results site on GitHub Pages, with interactive figures, for sharing the results with supervisors (§14).
+- a results site on GitHub Pages, with interactive figures, for sharing the results (§14).
 
 **Out of scope:**
 
@@ -567,12 +567,12 @@ Fig. 2a has a fourth curve, "SciLab: common validation", and restricts every met
   - the published report snapshots, `web/results/<snapshot>/`, which `mda-impl report --site` writes (§14);
   - the write-up, `web/index.html` and the prose it holds: the site's front page, which compares our numbers side by side with the paper's (spec §8) and explains the deviations: the LLM model, the cohort, and every D-default that matters. It links each snapshot, and draws the figures of the one it names.
 - **Pilots.** A pilot is a subset of its arm's full grid: the same arm file, out dir and cache. The full run then resumes from the pilot's cells and does not pay for them twice. The hybrid pilot (§8, "Remaining") is the first experiment.
-- **Publishing.** Each snapshot (the hybrid pilot, then each arm's full run, then Fig. 2 as a whole) reaches `main`, and so the site, through its own small PR from this branch. This departs from one PR per branch, so that supervisors see results while the runs go on, and see only results that were reviewed.
+- **Publishing.** Each snapshot (the hybrid pilot, then each arm's full run, then Fig. 2 as a whole) reaches `main`, and so the site, through its own small PR from this branch. This departs from one PR per branch, so that other people see results while the runs go on, and see only results that were reviewed.
 - **Raw data.** Raw run logs, transcripts, manifests and the LLM cache stay out of git, as before. The site publishes only what a snapshot's page shows and its data files (§14).
 
 ### 14. `feat/site`
 
-- **Why.** Results are shared with supervisors on a site at `https://yuta0no.github.io/mda-impl/`, rather than as a Markdown file and PNGs in the repo. Its figures are interactive: a reader can hover over a point to get its value and interval, hide arms, and open any world or cell, not only the ones the paper shows.
+- **Why.** Results are shared on a site at `https://yuta0no.github.io/mda-impl/`, rather than as a Markdown file and PNGs in the repo. Its figures are interactive: a reader can hover over a point to get its value and interval, hide arms, and open any world or cell, not only the ones the paper shows.
 - **Visibility.** The repo is public, so the site is public too: GitHub Pages serves private sites only on Enterprise plans. Anything that should not be public stays off it, as the raw data does (§13).
 - **Scope.**
   - **The site.** It is a static site written by hand in HTML, CSS and JS, in `web/`, with no static-site generator and no build step: what is in `web/` is what is served. The pages:
@@ -591,7 +591,7 @@ Fig. 2a has a fourth curve, "SciLab: common validation", and restricts every met
     - The storyboard (Fig. 2b) of any hybrid cell, chosen by world and seed, with `hybrid/c10/0` first: stacked weights with each law's expression in the tooltip, expansions marked with their counts, and nMSLE and the pool size below.
     - Pass rates: ours against the paper's, with intervals, and a world × arm grid of passes at a chosen $B$.
     - Figs. 6 and 7, once their arms have logs.
-  - **The CSS.** One stylesheet, `web/assets/site.css`. Its colours are tokens on `:root`, with a dark theme under `prefers-color-scheme`. The figures' colours come from the dataviz palette already used by `report`, so a site figure and its static twin look the same. The layout works at phone width, so supervisors can read it on a phone.
+  - **The CSS.** One stylesheet, `web/assets/site.css`. Its colours are tokens on `:root`, with a dark theme under `prefers-color-scheme`. The figures' colours come from the dataviz palette already used by `report`, so a site figure and its static twin look the same. The layout works at phone width, so it can be read on a phone.
   - **Deployment.** `.github/workflows/pages.yml`: on a push to `main` that touches `web/**`, or by hand, it uploads `web/` with `actions/upload-pages-artifact` and deploys it with `actions/deploy-pages`. On a pull request it runs only the checks below, so a PR that breaks the site fails. The site deploys from `main` only (§13, "Publishing"). Once, by hand: Settings → Pages → Source: GitHub Actions.
   - The README links the site.
   - Local preview: `python -m http.server -d web`. The pages fetch their data, so opening them as `file://` does not work.
@@ -622,7 +622,7 @@ The paper's numbers come from GPT-5.6-Luna, and ours from Claude Haiku 5.5, so m
 - **Hyperparameters.** Every hyperparameter lives in `MDAConfig` (the ICL baselines' own, in `ICLConfig`, §10; the SciLab baseline's, in `ScilabConfig`, §12), never inline, with a comment citing the paper location or a D-number from the spec. Functions take the values as arguments, and read their keyword defaults from `mda.config.DEFAULTS`. A new field also goes into `tests/test_config.py`, which checks every default against the spec. When a default changes, update the spec in the same PR.
 - **Tests.** Tests never call the Claude API, and need no Julia; use `FakeLLM` or a fake `Proposer`, and the fake PySR regressor of `tests/test_scilab.py`. Array-typed functions use the jaxtyping aliases in `mda.arrays`, so pytest checks shapes at run time.
 - **Dependencies.** Add them with `uv add`, in the branch that first needs them: `scipy` (`feat/fit`, added), `cma` (`feat/design`, added), `matplotlib` (`feat/analysis`, added); `pysr`, `scikit-learn`, `pandas`, `sympy`, `rich` and `pydantic` (`feat/scilab`, added). The site adds no Python dependency (§14).
-- **Results.** Results reach supervisors through the site (§14): a report snapshot under `web/results/`, merged into `main`. They do not go out as files committed elsewhere in the repo.
+- **Results.** Results reach others through the site (§14): a report snapshot under `web/results/`, merged into `main`. They do not go out as files committed elsewhere in the repo.
 - **Vendored code.** `src/mda/_vendor` stays identical to upstream but for the changes its README lists: relative imports and, since `feat/scilab`, three seams. What we change in the baseline's behaviour lives in `mda/scilab.py`, as subclasses.
 
 ## Cost and compute
