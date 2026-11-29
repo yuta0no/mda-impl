@@ -1,0 +1,139 @@
+// Fetching and checking a snapshot's data (blueprint §14).
+//
+// The data is written by `mda.site` (Python): tidy tables, `{fields, rows}`, in files that each
+// carry a `schema`. This module fetches them, refuses another schema, and decodes the tables
+// into arrays of objects. A non-finite number is the string "inf", "-inf" or "nan" in the files,
+// and a JS number here. Nothing is computed: the statistics are the report's.
+
+export const SCHEMA = 1;
+export const RESULTS = "results";
+export const REPO = "https://github.com/yuta0no/mda-impl";
+
+const NAME = /^[a-z0-9][a-z0-9._-]*$/; // a snapshot's name, as `mda.site` allows it
+const NON_FINITE = { inf: Infinity, "-inf": -Infinity, nan: NaN };
+
+async function getJSON(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+  const content = await response.json();
+  if (content.schema !== SCHEMA) {
+    throw new Error(`${url} has schema ${content.schema}; this page reads schema ${SCHEMA}`);
+  }
+  return content;
+}
+
+/** A number of a data file: a JSON number, or the string of a non-finite one; null stays null. */
+export function number(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string") {
+    if (!(value in NON_FINITE)) throw new Error(`not a number: ${JSON.stringify(value)}`);
+    return NON_FINITE[value];
+  }
+  return value;
+}
+
+/** The rows of a table as objects. `numbers` names the fields decoded with `number`. */
+export function rows(table, numbers = []) {
+  const { fields } = table;
+  return table.rows.map((row) => {
+    const object = {};
+    fields.forEach((field, i) => {
+      object[field] = numbers.includes(field) ? number(row[i]) : row[i];
+    });
+    return object;
+  });
+}
+
+/** The snapshots, newest first: `[{name, title, date, arms, cells, worlds, seeds}]`. */
+export async function loadIndex() {
+  const index = await getJSON(`${RESULTS}/index.json`);
+  return index.snapshots.filter((entry) => NAME.test(entry.name));
+}
+
+/**
+ * One snapshot's data, but for its worlds' files, which `loadWorld` fetches when one is shown.
+ * `entry` is the snapshot's entry of the index: a name that is not listed is never fetched.
+ */
+export async function loadSnapshot(entry) {
+  const base = `${RESULTS}/${entry.name}`;
+  const [provenance, aggregates, passes, paper] = await Promise.all(
+    ["provenance", "aggregates", "passes", "paper"].map((file) => getJSON(`${base}/data/${file}.json`)),
+  );
+  const estimate = ["value", "lo", "hi"];
+  const worlds = rows(provenance.grid.worlds).sort(byWorld);
+  return {
+    name: entry.name,
+    base,
+    provenance,
+    worlds,
+    seeds: provenance.grid.seeds,
+    passRates: rows(aggregates.pass_rates, ["rate", "lo", "hi"]),
+    curves: rows(aggregates.curves, estimate),
+    contrasts: rows(aggregates.contrasts, estimate),
+    series: rows(aggregates.series),
+    cohorts: aggregates.cohorts,
+    cohort: new Set(
+      aggregates.cohorts.fig2a ? rows(aggregates.cohorts.fig2a.members).map((m) => cellKey(m.world, m.seed)) : [],
+    ),
+    figures: rows(aggregates.figures),
+    passBudgets: passes.budgets,
+    passes: rows(passes.passes),
+    paper: paper.paper,
+    paperNumbers: new Map(rows(paper.numbers, estimate).map((row) => [row.id, row])),
+  };
+}
+
+/** One world's file: each arm's nMSLE and pass per seed and budget, and its storyboards. */
+export async function loadWorld(snapshot, world) {
+  if (!snapshot.worlds.some((w) => w.world === world)) {
+    throw new Error(`the snapshot ${snapshot.name} has no world ${world}`);
+  }
+  const content = await getJSON(`${snapshot.base}/data/worlds/${world}.json`);
+  const board = content.storyboard;
+  return {
+    world,
+    curves: rows(content.curves, ["nmsle"]),
+    storyboard: board && {
+      arm: board.arm,
+      laws: rows(board.laws),
+      weights: rows(board.weights, ["weight"]),
+      steps: rows(board.steps, ["nmsle"]),
+    },
+  };
+}
+
+export function cellKey(world, seed) {
+  return `${world}/s${seed}`;
+}
+
+/** Worlds in the order of their numbers: c2 before c10. */
+export function byWorld(a, b) {
+  const n = (w) => {
+    const match = /^c(\d+)/.exec(w.world);
+    return match ? Number(match[1]) : Infinity;
+  };
+  return n(a) - n(b) || a.world.localeCompare(b.world);
+}
+
+/** The legend label and style of an arm or backend in a figure, from the snapshot's series. */
+export function seriesOf(snapshot, figure, key) {
+  return snapshot.series.find((s) => s.figure === figure && s.series === key);
+}
+
+/** An arm's label outside a figure: the paper's name for it where it has one, else its name. */
+export function armLabel(snapshot, arm) {
+  for (const figure of ["fig2a", "fig6"]) {
+    const series = seriesOf(snapshot, figure, arm);
+    if (series) return series.label;
+  }
+  return arm;
+}
+
+/** An arm's style outside a figure: that of the first figure it is drawn in, else `fallback`. */
+export function armStyle(snapshot, arm, fallback) {
+  for (const figure of ["fig2a", "fig6"]) {
+    const series = seriesOf(snapshot, figure, arm);
+    if (series) return series;
+  }
+  return fallback;
+}

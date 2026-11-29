@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>MDA on ChemBench</title>
+    <meta name="description" content="A reproduction of the Model Discovery Agent's ChemBench experiment: the results, as interactive figures with their numbers." />
+    <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="assets/site.css" />
+    <!-- The page's only third-party code: the chart libraries, each at an exact version and
+         checked against its hash. Without them the tables still show every number. -->
+    <script defer src="https://cdn.jsdelivr.net/npm/vega@5.33.1/build/vega.min.js" integrity="sha384-NMXhl2TbCXxcN7o4ROC56Funm78m4AylL8gMg/7Kn4YU+wrm23K9l7cY8lDRXQ9d" crossorigin="anonymous"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/vega-lite@5.23.0/build/vega-lite.min.js" integrity="sha384-D9LYH0esGjcxQJsBuxOuXtCDJGXRWW1+KhluzWPqi0rLJmiR/ygPChefaD+rFFDQ" crossorigin="anonymous"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/vega-embed@6.29.0/build/vega-embed.min.js" integrity="sha384-M+Ax7e/WFJpxSOF09HzI+Sj4wg9ottVd/uxmV2ItGGh02fLH28t2FAOJx3TJBap5" crossorigin="anonymous"></script>
+    <script type="module" src="assets/js/index.js"></script>
+  </head>
+  <!-- data-snapshot names the snapshot this write-up is about; empty means the newest -->
+  <body data-snapshot="">
+    <header class="site-header">
+      <div class="wrap">
+        <a class="brand" href="index.html">MDA on ChemBench</a>
+        <nav class="site-nav" aria-label="Site">
+          <a href="index.html" aria-current="page">Overview</a>
+          <a href="snapshot.html">Latest results</a>
+          <a href="https://github.com/yuta0no/mda-impl">Code</a>
+        </nav>
+      </div>
+    </header>
+    <main>
+      <div class="wrap">
+        <div class="hero">
+          <p class="eyebrow">A reproduction</p>
+          <h1>The Model Discovery Agent on ChemBench</h1>
+          <p class="lead">
+            An independent reimplementation of the ChemBench experiment of
+            <a href="https://arxiv.org/abs/2608.09696v5">Model Discovery Agent</a> (arXiv:2608.09696), with
+            every result as a figure to explore and a table to read.
+          </p>
+        </div>
+
+        <section id="experiment" aria-labelledby="experiment-title">
+          <h2 id="experiment-title">The experiment</h2>
+          <div class="prose">
+            <p>
+              The Model Discovery Agent (MDA) looks for the rate law of an unknown enzyme. It keeps a pool of
+              candidate laws and weights them by how well they explain the observations so far. It runs each
+              next experiment where the candidates disagree most, and when none of them predicts a new
+              observation well, it asks an LLM to propose new laws.
+            </p>
+            <p>
+              ChemBench has 57 simulated enzymes, called worlds. Nine of them follow a law that the agent
+              starts with; the other 48 do not, so they can only be solved with laws the LLM proposes. Each
+              world is run with 3 seeds, which gives 171 cells. A cell starts from 3 fixed observations and
+              then chooses 22 experiments, so its budget <i>B</i> runs from 3 to 25 observations.
+            </p>
+            <p>Two measures are reported:</p>
+            <ul>
+              <li>
+                <strong>Pass rate.</strong> A cell passes when the law it ends with has an RMSLE below 0.05 on
+                the benchmark's test grid.
+              </li>
+              <li>
+                <strong>nMSLE.</strong> The normalised mean squared log error of the agent's predictions at 60
+                held-out conditions. Lower is better.
+              </li>
+            </ul>
+          </div>
+        </section>
+
+        <section id="results-section" aria-labelledby="results-title">
+          <h2 id="results-title">Results</h2>
+          <div id="results" class="stack">
+            <p class="empty">Loading the results…</p>
+          </div>
+          <noscript>
+            <p class="empty">
+              The results are loaded by JavaScript, which is off. The same numbers are in the files under
+              <a href="results/index.json">results/</a>.
+            </p>
+          </noscript>
+        </section>
+
+        <section id="differences" aria-labelledby="differences-title">
+          <h2 id="differences-title">How this differs from the paper</h2>
+          <div class="prose">
+            <ul>
+              <li>
+                <strong>The LLM.</strong> The paper used GPT-5.6-Luna. This reproduction uses Claude Haiku 5.5
+                at medium effort. Trends and orders of magnitude can be expected to match; digits cannot.
+              </li>
+              <li>
+                <strong>The LLM-AutoSciLab baseline.</strong> The paper's corrected version of this baseline
+                is not published. Ours is the public LLM-AutoSciLab code with the paper's common-validation
+                selector rebuilt from its description.
+              </li>
+              <li>
+                <strong>The cells behind the nMSLE curves.</strong> A curve is drawn on the cells where every
+                compared arm has a finite error. The paper keeps the cells where LLM-AutoSciLab can be
+                evaluated, which is the same rule once that baseline is among the arms. Pass rates always
+                count all cells.
+              </li>
+              <li>
+                <strong>Settings the paper leaves open.</strong> Each one is a numbered default, D1 to D29, in
+                the
+                <a href="https://github.com/yuta0no/mda-impl/blob/main/docs/chembench-spec.md">specification</a>,
+                with the alternative it was chosen over.
+              </li>
+            </ul>
+          </div>
+        </section>
+
+        <section id="snapshots" aria-labelledby="snapshots-title">
+          <h2 id="snapshots-title">Snapshots</h2>
+          <p>
+            A snapshot is the results of one run of the report, kept as it was. New results are published as a
+            new snapshot, so a link to an old one keeps showing the same numbers.
+          </p>
+          <div id="snapshot-list">
+            <p class="empty">Loading the snapshots…</p>
+          </div>
+        </section>
+      </div>
+    </main>
+    <footer class="site-footer">
+      <div class="wrap">
+        <a href="https://arxiv.org/abs/2608.09696v5">The paper (arXiv:2608.09696)</a>
+        <a href="https://github.com/yuta0no/mda-impl">Repository</a>
+        <a href="https://github.com/yuta0no/mda-impl/blob/main/docs/chembench-spec.md">Specification</a>
+        <a href="https://github.com/yuta0no/mda-impl/blob/main/docs/blueprint.md">Implementation blueprint</a>
+        <a href="https://github.com/yuta0no/mda-impl/blob/main/docs/api-cost-estimation.md">API cost</a>
+      </div>
+    </footer>
+  </body>
+</html>
