@@ -6,7 +6,7 @@ from typing import TypeAliasType
 import jaxtyping
 import pytest
 
-from mda.config import DEFAULTS, MDAConfig
+from mda.config import DEFAULTS, ICL_DEFAULTS, ICLConfig, MDAConfig
 from mda.design import between_model_variance, cma_design
 from mda.fit import fit, relative_residuals, residuals, sigma
 from mda.llm import ClaudeLLM
@@ -188,3 +188,27 @@ def test_boundary_values_are_allowed():
     # No experiments, one random start, no expansion rounds, expansion at any error, and a cap
     # that does not change
     replace(DEFAULTS, n_active=0, n_starts=1, r_m=0, n_e_max=0, tau_e=0.0, n_min=24, n_max=24)
+
+
+def test_icl_defaults_follow_spec():
+    # The ICL baselines' own settings (D16, blueprint §10), kept out of MDAConfig so that the
+    # MDA arms' hashes do not change
+    c = ICLConfig()
+    assert c.budgets is None  # every budget from len(D0) to len(D0) + n_active
+    assert c.attempts == 2  # one format-only retry (D16)
+    assert ICLConfig() == ICL_DEFAULTS
+    assert [
+        f.name
+        for f in fields(ICLConfig)
+        if f"c.{f.name}" not in inspect.getsource(test_icl_defaults_follow_spec)
+    ] == []
+    assert not {f.name for f in fields(ICLConfig)} & {f.name for f in fields(MDAConfig)}
+
+
+def test_icl_config_round_trips_and_refuses_unknown_fields():
+    c = ICLConfig(budgets=(5, 10, 25), attempts=3)
+    assert json.loads(json.dumps(c.to_dict())) == {"budgets": [5, 10, 25], "attempts": 3}
+    assert ICLConfig.from_dict(c.to_dict()) == c
+    assert ICLConfig.from_dict({}) == ICL_DEFAULTS
+    with pytest.raises(TypeError):
+        ICLConfig.from_dict({"n_query": 60})

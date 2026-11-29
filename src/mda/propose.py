@@ -176,6 +176,9 @@ _TEMPLATE = _load_template(TEMPLATE_PATH.read_text())
 SYSTEM_PROMPT = _TEMPLATE.system
 """The system prompt of `chem_propose.txt`, the same for every call."""
 
+WORLD_DESCRIPTION = _TEMPLATE.context
+"""The world description of `chem_propose.txt`, which opens every user prompt."""
+
 
 def render_prompt(
     kind: ProposalKind,

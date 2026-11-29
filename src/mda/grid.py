@@ -197,6 +197,8 @@ class GridResult:
     # The LLM totals of the cells run, as in the manifest's run entry, or None if no cell's
     # proposer had an LLM client
     llm: dict[str, Any] | None = None
+    # What `run_job`'s `before_cells` returned, such as the totals of an ICL arm's batch step
+    batch: dict[str, Any] | None = None
 
     @property
     def ok(self) -> bool:
@@ -260,6 +262,109 @@ def run_grid(
     by another run, or when the arm's proposer cannot be built, such as for a model without a
     price. Either is raised before any cell starts.
     """
+    return run_job(
+        _mda_job(arm),
+        worlds,
+        seeds,
+        out_dir=out_dir,
+        cache_dir=cache_dir,
+        jobs=jobs,
+        command=command,
+        progress=progress,
+    )
+
+
+@dataclass(frozen=True)
+class GridJob:
+    """An arm as `run_job` runs it, whatever runs its cells: `run_cell` for an MDA arm (`Arm`),
+    or an ICL baseline (`mda.icl`).
+
+    `build` and `run` run in the worker process of a cell, so for `jobs > 1` they must survive
+    `pickle`: module-level functions, or instances of module-level classes. `build(ctx)` makes
+    what the cell needs, such as its proposer, whose LLM client (`.llm`, if any) gives the cell's
+    LLM totals; it is also called once in this process before the cells start, as a check. Then
+    `run(ctx, built)` runs the cell and returns its log's text. `check(text, world, seed)` reads
+    the log of a cell already in the out dir and returns None if the cell is done under this arm,
+    or what disagrees; it raises `ValueError`, `KeyError` or `TypeError` for a log that cannot be
+    read. `mismatch(manifest)` says how the arm of another manifest differs from this one.
+    """
+
+    name: str  # the arm's name: it labels the run and starts the cells' call IDs
+    digest: str  # the arm's hash: a manifest of another hash is another arm's
+    header: dict[str, Any]  # what the manifest records about the arm, after its hash
+    config: MDAConfig  # the config of every cell's context
+    build: Callable[[CellContext], Any]
+    run: Callable[[CellContext, Any], str]
+    check: Callable[[str, str, int], str | None]
+    mismatch: Callable[[dict[str, Any]], str]
+    factory: str  # names `build` in errors, such as "the factory of proposer kind 'llm'"
+    built: str  # names what `build` makes in errors, such as "its proposer"
+
+
+def _mda_job(arm: Arm) -> GridJob:
+    expected = arm.config.to_dict()
+
+    def check(text: str, world: str, seed: int) -> str | None:
+        log = RunLog.from_json(text)
+        if (log.world, log.seed) != (world, seed):
+            return f"holds the cell ({log.world}, {log.seed})"
+        if log.config != expected:
+            return f"written under a config that differs in {_diff(log.config, expected)}"
+        return None
+
+    def mismatch(manifest: dict[str, Any]) -> str:
+        theirs = manifest.get("config")
+        return (
+            f"proposer {manifest.get('proposer')!r} against {arm.proposer!r}, config differing "
+            f"in {_diff(theirs if isinstance(theirs, dict) else {}, expected)}"
+        )
+
+    return GridJob(
+        name=arm.name,
+        digest=arm.digest,
+        header={
+            "proposer": arm.proposer,
+            "provider": arm.config.llm_provider,
+            "model": arm.config.llm_model,
+            "config": expected,
+        },
+        config=arm.config,
+        build=PROPOSERS[arm.proposer],
+        run=_run_mda_cell,
+        check=check,
+        mismatch=mismatch,
+        factory=f"the factory of proposer kind {arm.proposer!r}",
+        built="its proposer",
+    )
+
+
+def _run_mda_cell(ctx: CellContext, proposer: Proposer) -> str:
+    return run_cell(ctx.world, ctx.seed, ctx.config, proposer).to_json()
+
+
+def run_job(
+    job: GridJob,
+    worlds: Sequence[str],
+    seeds: Sequence[int],
+    *,
+    out_dir: str | os.PathLike[str],
+    cache_dir: str | os.PathLike[str] = "cache",
+    jobs: int = 1,
+    command: Sequence[str] | None = None,
+    progress: Callable[[str], None] | None = None,
+    before_cells: Callable[[list[CellContext]], dict[str, Any] | None] | None = None,
+    run_info: dict[str, Any] | None = None,
+) -> GridResult:
+    """Run every (world, seed) cell of `job` that `out_dir` does not hold yet, as `run_grid`
+    describes for an MDA arm.
+
+    `before_cells`, if given, is called in this process with the contexts of the cells to run,
+    once the out dir is locked, checked and its manifest has the run's entry, and before any cell
+    starts; it is not called when there is no cell to run. What it returns is recorded in that
+    entry as `batch` and returned in `GridResult.batch`. If it raises, no cell runs, and the
+    entry records the run as finished. `run_info` is added to the run's entry, such as the
+    source of a replayed arm.
+    """
     unknown = [w for w in worlds if w not in list_worlds()]
     if unknown:
         raise ValueError(f"unknown worlds {unknown}")
@@ -267,35 +372,35 @@ def run_grid(
         raise ValueError(f"seeds must be non-negative, got {list(seeds)}")
     if jobs < 1:
         raise ValueError(f"jobs must be at least 1, got {jobs}")
-    factory = PROPOSERS[arm.proposer]
     if jobs > 1:
-        try:
-            pickle.dumps(factory)
-        except Exception as e:
-            raise GridError(
-                f"the factory of proposer kind {arm.proposer!r} cannot be sent to a worker "
-                f"process; make it a module-level function ({e})"
-            ) from e
+        for f in (job.build, job.run):
+            try:
+                pickle.dumps(f)
+            except Exception as e:
+                raise GridError(
+                    f"{job.factory} cannot be sent to a worker process; make it a module-level "
+                    f"function ({e})"
+                ) from e
     out, cache = Path(out_dir), Path(cache_dir)
     say = progress if progress is not None else (lambda _: None)
     cells = [(w, s) for w in dict.fromkeys(worlds) for s in dict.fromkeys(seeds)]
 
     out.mkdir(parents=True, exist_ok=True)
     with _locked(out):
-        manifest = _read_manifest(out, arm)
-        todo, skipped = _plan(out, arm, cells)
-        contexts = [CellContext(arm.name, w, s, arm.config, out, cache) for w, s in todo]
+        manifest = _read_manifest(out, job)
+        todo, skipped = _plan(out, job, cells)
+        contexts = [CellContext(job.name, w, s, job.config, out, cache) for w, s in todo]
         if contexts:
             # Build one cell's proposer here and drop it, so that a proposer that cannot be built
             # stops the run now rather than failing every cell. Building sends and writes nothing
             try:
-                factory(contexts[0])
+                job.build(contexts[0])
             except Exception as e:
                 raise GridError(
-                    f"arm {arm.name!r} cannot build its proposer: {type(e).__name__}: {e}"
+                    f"arm {job.name!r} cannot build {job.built}: {type(e).__name__}: {e}"
                 ) from e
         run: dict[str, Any] = {
-            "arm": arm.name,
+            "arm": job.name,
             "started": _now(),
             "finished": None,
             "git": _git_state(),
@@ -305,6 +410,7 @@ def run_grid(
             "seeds": list(dict.fromkeys(seeds)),
             "jobs": jobs,
             "cache_dir": str(cache),
+            **(run_info or {}),
             "skipped": len(skipped),
             "cells": {},
         }
@@ -314,11 +420,16 @@ def run_grid(
         done: list[Cell] = []
         failed: dict[Cell, str] = {}
         say(
-            f"arm {arm.name}: {len(cells)} cells, {len(skipped)} already done, {len(todo)} to run"
+            f"arm {job.name}: {len(cells)} cells, {len(skipped)} already done, {len(todo)} to run"
             + (f" on {min(jobs, len(todo))} workers" if jobs > 1 and todo else "")
         )
         try:
-            with closing(_outcomes(factory, contexts, jobs)) as outcomes:
+            if before_cells is not None and contexts:
+                batch = before_cells(contexts)
+                if batch is not None:
+                    run["batch"] = batch
+                    _write_atomic(out / MANIFEST, json.dumps(manifest, indent=2) + "\n")
+            with closing(_outcomes(job.build, job.run, contexts, jobs)) as outcomes:
                 for outcome in outcomes:
                     cell = (outcome.world, outcome.seed)
                     entry: dict[str, Any] = {"seconds": round(outcome.seconds, 2)}
@@ -341,34 +452,29 @@ def run_grid(
         finally:
             run["finished"] = _now()
             _write_atomic(out / MANIFEST, json.dumps(manifest, indent=2) + "\n")
-    return GridResult(tuple(done), tuple(skipped), failed, run.get("llm"))
+    return GridResult(tuple(done), tuple(skipped), failed, run.get("llm"), run.get("batch"))
 
 
-def _plan(out: Path, arm: Arm, cells: list[Cell]) -> tuple[list[Cell], list[Cell]]:
+def _plan(out: Path, job: GridJob, cells: list[Cell]) -> tuple[list[Cell], list[Cell]]:
     """The cells to run and the cells already done. Raises `GridError` if a log disagrees."""
     todo, skipped, problems = [], [], []
-    expected = arm.config.to_dict()
     for world, seed in cells:
         path = cell_path(out, world, seed)
         if not path.exists():
             todo.append((world, seed))
             continue
         try:
-            log = RunLog.from_json(path.read_text())
+            problem = job.check(path.read_text(), world, seed)
         except (ValueError, KeyError, TypeError) as e:
             problems.append(f"{path}: cannot be read ({e!r})")
             continue
-        if (log.world, log.seed) != (world, seed):
-            problems.append(f"{path}: holds the cell ({log.world}, {log.seed})")
-        elif log.config != expected:
-            problems.append(
-                f"{path}: written under a config that differs in {_diff(log.config, expected)}"
-            )
+        if problem is not None:
+            problems.append(f"{path}: {problem}")
         else:
             skipped.append((world, seed))
     if problems:
         raise GridError(
-            f"{out} holds logs that are not of arm {arm.name!r} as configured now; move or delete "
+            f"{out} holds logs that are not of arm {job.name!r} as configured now; move or delete "
             "them, or choose another out dir:\n  " + "\n  ".join(problems)
         )
     return todo, skipped
@@ -383,25 +489,26 @@ class _Outcome:
     llm: dict[str, Any] | None = None  # `_llm_totals` of the cell's proposer
 
 
-def _run_task(factory: ProposerFactory, ctx: CellContext) -> _Outcome:
+def _run_task(
+    build: Callable[[CellContext], Any], run: Callable[[CellContext, Any], str], ctx: CellContext
+) -> _Outcome:
     """Run one cell and write its log; in a worker process, or in this one when `jobs` is 1."""
     start = time.perf_counter()
-    proposer, error = None, None
+    built, error = None, None
     try:
-        proposer = factory(ctx)
-        log = run_cell(ctx.world, ctx.seed, ctx.config, proposer)
-        _write_atomic(ctx.log_path, log.to_json())
+        built = build(ctx)
+        _write_atomic(ctx.log_path, run(ctx, built))
     except Exception:  # anything but an interrupt: the other cells go on
         error = traceback.format_exc()
     # A cell that failed part-way has still spent what its client sent
-    return _Outcome(ctx.world, ctx.seed, time.perf_counter() - start, error, _llm_totals(proposer))
+    return _Outcome(ctx.world, ctx.seed, time.perf_counter() - start, error, _llm_totals(built))
 
 
-def _llm_totals(proposer: Proposer | None) -> dict[str, Any] | None:
-    """The running totals of the proposer's LLM client, or None if it has none: the calls sent
-    and those answered from the reply cache, and the tokens and USD cost of the calls sent. A
-    reply replayed from the cache adds no tokens or cost."""
-    llm = getattr(proposer, "llm", None)
+def _llm_totals(built: Any) -> dict[str, Any] | None:
+    """The running totals of the LLM client of what a cell's `build` made (its proposer), or
+    None if it has none: the calls sent and those answered from the reply cache, and the tokens
+    and USD cost of the calls sent. A reply replayed from the cache adds no tokens or cost."""
+    llm = getattr(built, "llm", None)
     if not isinstance(llm, LLMClient):
         return None
     usage = asdict(llm.usage)
@@ -409,12 +516,15 @@ def _llm_totals(proposer: Proposer | None) -> dict[str, Any] | None:
 
 
 def _outcomes(
-    factory: ProposerFactory, contexts: list[CellContext], jobs: int
+    build: Callable[[CellContext], Any],
+    run: Callable[[CellContext, Any], str],
+    contexts: list[CellContext],
+    jobs: int,
 ) -> Generator[_Outcome]:
     """Run the cells, yielding each outcome as the cell ends."""
     if jobs == 1 or not contexts:
         for ctx in contexts:
-            yield _run_task(factory, ctx)
+            yield _run_task(build, run, ctx)
         return
     # Spawned workers start from a fresh interpreter rather than a copy of this one, whatever its
     # threads and imports; they inherit the environment in force when they start, which they all
@@ -423,7 +533,7 @@ def _outcomes(
         _single_threaded_blas(),
         ProcessPoolExecutor(min(jobs, len(contexts)), mp_context=get_context("spawn")) as pool,
     ):
-        futures = {pool.submit(_run_task, factory, ctx): ctx for ctx in contexts}
+        futures = {pool.submit(_run_task, build, run, ctx): ctx for ctx in contexts}
         try:
             for future in as_completed(futures):
                 ctx = futures[future]
@@ -467,8 +577,8 @@ def _locked(out: Path) -> Generator[None]:
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
-def _read_manifest(out: Path, arm: Arm) -> dict[str, Any]:
-    """The out dir's manifest, or a new one for `arm`. Raises `GridError` if it is another arm's."""
+def _read_manifest(out: Path, job: GridJob) -> dict[str, Any]:
+    """The out dir's manifest, or a new one for `job`. Raises `GridError` if it is another arm's."""
     path = out / MANIFEST
     if not path.exists():
         if any(out.glob("*/s*.json")):
@@ -478,15 +588,7 @@ def _read_manifest(out: Path, arm: Arm) -> dict[str, Any]:
                 f"{out} holds run logs but no {MANIFEST}, so the arm that wrote them is unknown; "
                 "choose another out dir, or move or delete them"
             )
-        return {
-            "format": MANIFEST_FORMAT,
-            "arm_hash": arm.digest,
-            "proposer": arm.proposer,
-            "provider": arm.config.llm_provider,
-            "model": arm.config.llm_model,
-            "config": arm.config.to_dict(),
-            "runs": [],
-        }
+        return {"format": MANIFEST_FORMAT, "arm_hash": job.digest, **job.header, "runs": []}
     try:
         manifest = json.loads(path.read_text())
         digest = manifest["arm_hash"]
@@ -494,12 +596,9 @@ def _read_manifest(out: Path, arm: Arm) -> dict[str, Any]:
             raise ValueError(f"not a manifest of format {MANIFEST_FORMAT}")
     except (ValueError, KeyError, TypeError) as e:
         raise GridError(f"{path} cannot be read ({e!r}); move or delete it") from e
-    if digest != arm.digest:
-        theirs = manifest.get("config")
+    if digest != job.digest:
         raise GridError(
-            f"{out} holds the results of another arm than {arm.name!r}: proposer "
-            f"{manifest.get('proposer')!r} against {arm.proposer!r}, config differing in "
-            f"{_diff(theirs if isinstance(theirs, dict) else {}, arm.config.to_dict())}; "
+            f"{out} holds the results of another arm than {job.name!r}: {job.mismatch(manifest)}; "
             "choose another out dir, or move or delete it"
         )
     return manifest

@@ -905,3 +905,161 @@ def test_reply_that_follows_the_schema_parses():
     assert not conforms({"hypotheses": [{"name": "mm", "expr": "C_A"}]}, HYPOTHESES_SCHEMA)
     hypotheses, rejected = parse_hypotheses(REPLY_JSON)
     assert [h.name for h in hypotheses] == ["mm"] and not rejected
+
+
+# --- The Message Batches API (`run_batch` over `ClaudeLLM`) ---------------------------------------
+
+
+class BatchAPI:
+    """Stands in for the Message Batches endpoints: a batch is created, is in progress for
+    `polls` status checks, then ends, and its results are served as JSONL."""
+
+    def __init__(self, results: list[dict[str, Any]], polls: int = 1) -> None:
+        self.results = results
+        self.polls = polls
+        self.requests: list[tuple[str, str, Any]] = []
+
+    def batch(self, status: str) -> dict[str, Any]:
+        ended = status == "ended"
+        return {
+            "id": "msgbatch_01",
+            "type": "message_batch",
+            "processing_status": status,
+            "request_counts": {
+                "processing": 0 if ended else len(self.results),
+                "succeeded": len(self.results) if ended else 0,
+                "errored": 0,
+                "canceled": 0,
+                "expired": 0,
+            },
+            "created_at": "2026-11-28T00:00:00Z",
+            "expires_at": "2026-11-29T00:00:00Z",
+            "ended_at": "2026-11-28T00:10:00Z" if ended else None,
+            "archived_at": None,
+            "cancel_initiated_at": None,
+            "results_url": (
+                "https://api.anthropic.com/v1/messages/batches/msgbatch_01/results"
+                if ended
+                else None
+            ),
+        }
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        body = json.loads(request.content) if request.content else None
+        self.requests.append((request.method, path, body))
+        if request.method == "POST" and path == "/v1/messages/batches":
+            return httpx2.Response(200, json=self.batch("in_progress"))
+        if request.method == "GET" and path == "/v1/messages/batches/msgbatch_01":
+            self.polls -= 1
+            return httpx2.Response(
+                200, json=self.batch("ended" if self.polls < 0 else "in_progress")
+            )
+        if request.method == "GET" and path == "/v1/messages/batches/msgbatch_01/results":
+            text = "\n".join(json.dumps(r) for r in self.results) + "\n"
+            return httpx2.Response(200, text=text, headers={"content-type": "application/binary"})
+        raise AssertionError(f"unexpected request {request.method} {path}")
+
+    def client(self) -> anthropic.Anthropic:
+        return anthropic.Anthropic(
+            api_key="test-key",
+            base_url="https://api.anthropic.com",
+            max_retries=0,
+            http_client=anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(self)),
+        )
+
+
+def message_body(text: str, stop_reason: str = "end_turn") -> dict[str, Any]:
+    body = json.loads(message([{"type": "text", "text": text}], stop_reason=stop_reason).content)
+    return body
+
+
+def test_claude_batch_is_submitted_polled_and_stored_in_the_cache(tmp_path):
+    from mda.llm import BATCH_DISCOUNT, BatchCall, run_batch
+
+    api = BatchAPI(
+        [
+            # Results come in any order: they are matched by custom ID
+            {
+                "custom_id": "r00001",
+                "result": {"type": "succeeded", "message": message_body("two", "max_tokens")},
+            },
+            {
+                "custom_id": "r00000",
+                "result": {"type": "succeeded", "message": message_body("one")},
+            },
+            {
+                "custom_id": "r00002",
+                "result": {
+                    "type": "errored",
+                    "error": {
+                        "type": "error",
+                        "error": {"type": "overloaded_error", "message": "busy"},
+                    },
+                },
+            },
+            {"custom_id": "r00003", "result": {"type": "expired"}},
+        ]
+    )
+    llm = ClaudeLLM(
+        client=api.client(), cache_dir=tmp_path / "cache", effort="low", max_tokens=9000
+    )
+    schema = {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
+    calls = [
+        BatchCall(f"a/c{i}/try1", Request("sys", f"user {i}", schema if i == 0 else None))
+        for i in range(4)
+    ]
+    slept: list[float] = []
+    totals = run_batch(
+        llm, calls, state_dir=tmp_path / "state", poll_interval=5.0, sleep=slept.append
+    )
+
+    method, path, body = api.requests[0]
+    assert (method, path) == ("POST", "/v1/messages/batches")
+    assert [r["custom_id"] for r in body["requests"]] == ["r00000", "r00001", "r00002", "r00003"]
+    # Each request's parameters are those of a single call, with the client's settings
+    assert body["requests"][0]["params"] == {
+        "model": "claude-haiku-5-5",
+        "max_tokens": 9000,
+        "system": "sys",
+        "messages": [{"role": "user", "content": "user 0"}],
+        "output_config": {"effort": "low", "format": {"type": "json_schema", "schema": schema}},
+    }
+    assert body["requests"][1]["params"]["output_config"] == {"effort": "low"}
+    # In progress at the first check, ended at the second; then the results
+    assert [(m, p) for m, p, _ in api.requests[1:]] == [
+        ("GET", "/v1/messages/batches/msgbatch_01"),
+        ("GET", "/v1/messages/batches/msgbatch_01"),
+        ("GET", "/v1/messages/batches/msgbatch_01"),
+        ("GET", "/v1/messages/batches/msgbatch_01/results"),
+    ]
+    assert slept == [5.0]
+    assert (totals["batches"], totals["calls_batched"], totals["calls_failed"]) == (
+        ["msgbatch_01"],
+        2,
+        2,
+    )
+    one_cost = HAIKU.cost(Usage(1000, 2000)) * BATCH_DISCOUNT
+    assert totals["cost_usd"] == pytest.approx(2 * one_cost)
+    assert (totals["input_tokens"], totals["output_tokens"]) == (2000, 4000)
+
+    # A synchronous client with the same settings replays the stored replies, unusable ones too
+    replay = claude(FakeAPI(), cache_dir=tmp_path / "cache", effort="low", max_tokens=9000)
+    first = replay.complete("sys", "user 0", schema=schema, call_id="a/c0/try1")
+    assert (first.text, first.cached, first.request_id) == ("one", True, "msgbatch_01/r00000")
+    assert first.cost == pytest.approx(one_cost) and first.model == REPLY_MODEL
+    second = replay.complete("sys", "user 1", call_id="a/c1/try1")
+    assert second.stop_reason is StopReason.MAX_TOKENS and second.cached
+    state = json.loads((tmp_path / "state" / "msgbatch_01.json").read_text())
+    assert (state["status"], state["stored"], state["failed"]) == ("collected", 2, 2)
+
+
+def test_claude_batch_errors_raise_llm_error(tmp_path):
+    api = FakeAPI(
+        httpx2.Response(
+            500, json={"type": "error", "error": {"type": "api_error", "message": "down"}}
+        )
+    )
+    llm = ClaudeLLM(client=api.client(), cache_dir=tmp_path)
+    with pytest.raises(LLMError, match="batch submission failed"):
+        llm._submit_batch({"r0": Request("s", "u")})

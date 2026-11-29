@@ -1,0 +1,6 @@
+{
+  "description": "ICL (+MDA design): the LLM forecasts the query set from the first B observations of an MDA arm's history (the hybrid arm's, by default), at every budget (spec §8, D16)",
+  "design": "mda",
+  "config": {},
+  "icl": {}
+}

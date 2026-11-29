@@ -52,7 +52,7 @@ output: $1,000 (\mathrm{tok / prompt}) \times 23 (\mathrm{prompt / seed}) \times
 
 total cost:
 
-(ICL-MDA) $\simeq$ $4
+(ICL-MDA) $\simeq$ $4, or about $2 with `mda-impl icl --batch`, which sends the first attempt of every forecast through the Message Batches API at half price (retries go at the full price)
 
 (ICL-LLM) $\simeq$ $8 (more costly because additionally needs API to experiment selection)
 

@@ -1,0 +1,14 @@
+SYSTEM:
+You are a careful quantitative forecaster. Output only the requested JSON.
+
+USER (the in-context-learning baseline that produces the l_icl curves: forecast held-out outcomes from the data table alone, with no model):
+<one-line domain / problem description>
+
+Observed experiments (inputs -> outcome):
+  <(inputs) -> outcome, one line per collected experiment>
+
+Predict the outcome for each of these <Q> new inputs, using ONLY the information above:
+  [0] <inputs>
+  [1] <inputs>
+  ...
+Return JSON: {"predictions": [<one number per input, in the same order>]}
