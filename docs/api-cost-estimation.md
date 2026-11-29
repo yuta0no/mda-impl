@@ -6,11 +6,14 @@ For the ChemBench experiment, *conservative estimate* of API cost is <$100 if we
 
 | Arm | Calls per cell | Estimate |
 | --- | --- | --- |
-| MDA (hybrid) | 23 | $21 |
+| MDA (hybrid) | 23 at most; 5 on average in the pilot | $21; **measured: about $2** (pilot, below) |
 | ICL (+MDA design) | 23 | $4, or $2 through the Message Batches API |
 | ICL (+LLM design) | 45 | $8 |
 | LLM-AutoSciLab | 15 to 20, over five runs | $15, and about 30 CPU-hours for PySR |
 | Total | | about $50 |
+
+
+The hybrid arm's pilot (6 cells, 2026-11-29, [experiments/pilot-hybrid](../experiments/pilot-hybrid/README.md)) measured \$0.055 for 30 calls: about 3,000 input and 3,100 output tokens per call, not the 2,000 and 10,000 assumed below, and no unusable reply. Projected to 171 cells that is about \$2, with a ceiling of about \$7.5 if every cell made all 23 calls. The sections below keep the assumptions the estimate was made with.
 
 
 ## Overview
