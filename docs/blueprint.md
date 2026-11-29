@@ -8,7 +8,8 @@ This blueprint lists what remains to reproduce the Model Discovery Agent (MDA) e
 - the fixed-library, random-design, fixed-scale-BIC and SMC controls;
 - both ICL baselines;
 - the LLM-AutoSciLab baseline, rerun at $B \in \{5, 10, 15, 20, 25\}$ (Fig. 2a);
-- pass rates and nMSLE curves that can be compared with the paper.
+- pass rates and nMSLE curves that can be compared with the paper;
+- a results site on GitHub Pages, with interactive figures, for sharing the results with supervisors (§14).
 
 **Out of scope:**
 
@@ -19,7 +20,7 @@ LLM-AutoSciLab was out of scope until `feat/scilab` (§12): Fig. 2a needs its cu
 
 ## Current state
 
-This is `main` with branches 1 to 10 of the plan merged, the last two being `feat/analysis` (#16) and `feat/icl` (#17), and with `feat/scilab` (12). `feat/smc` (11) and `exp/chembench` (13) remain.
+This is `main` with branches 1 to 10 of the plan merged, the last two being `feat/analysis` (#16) and `feat/icl` (#17), and with `feat/scilab` (12). `feat/smc` (11, parked), `exp/chembench` (13) and `feat/site` (14) remain. `exp/chembench` has been cut for the pilots, which need no new code. Results are published only once `feat/site` is merged.
 
 | Module | Contents | Merged in |
 | --- | --- | --- |
@@ -84,8 +85,11 @@ src/mda/
   _vendor/      feat/chembench    upstream LLM-AutoSciLab: the ChemBench oracle (done)
                 feat/scilab       upstream LLM-AutoSciLab: its discovery loop, equation learner, selector and prompts (done)
   analysis.py   feat/analysis     aggregation, world bootstrap, figures and tables (done)
+  site.py       feat/site         a report as a site snapshot: tidy JSON data and provenance, no HTML
 configs/        arm files: fixed.json, hybrid.json and their random-design twins (feat/runner, done); icl/ (feat/icl, done); scilab/ (feat/scilab, done); the other arms' (feat/smc, exp/chembench)
 runs/, cache/   generated run logs and LLM replies; git-ignored
+web/            the results site, hand-written HTML, CSS and JS, served as is (feat/site); web/results/, the snapshots' data (exp/chembench)
+.github/workflows/pages.yml   checks the site, and deploys web/ from main (feat/site)
 ```
 
 One `update_state` call, in the primary arm:
@@ -128,13 +132,16 @@ flowchart TD
     icl --> exp
     smc --> exp
     scilab --> exp
+    analysis --> site["feat/site"]
+    scilab --> site
+    site --> exp
 ```
 
 There are three tracks, which can proceed in parallel:
 
 - **Numerics:** `feat/fit`, `feat/library`, `feat/posterior`, `feat/design`, `feat/agent` and `feat/runner` (done).
 - **LLM:** `feat/llm-client` and `feat/proposer` (done). `feat/runner` gives the hybrid arm its registry entry and `configs/hybrid.json`. The M2 pilot remains, then the 171-cell run.
-- **Evaluation:** `feat/analysis`, `feat/icl` and `feat/scilab` (done), then `feat/smc`. `feat/analysis`, `feat/icl` and `feat/smc` build on the run-log schema from `feat/agent`, which is fixed: `mda.run.RunLog`, schema 1. `feat/scilab` builds on the grid job of `feat/icl` and on the Fig. 2a code of `feat/analysis`. The baselines' pilots remain (§10, §12), then their 171-cell runs.
+- **Evaluation:** `feat/analysis`, `feat/icl` and `feat/scilab` (done), then `feat/smc`. `feat/analysis`, `feat/icl` and `feat/smc` build on the run-log schema from `feat/agent`, which is fixed: `mda.run.RunLog`, schema 1. `feat/scilab` builds on the grid job of `feat/icl` and on the Fig. 2a code of `feat/analysis`. The baselines' pilots remain (§10, §12), then their 171-cell runs. `feat/site` (§14) turns a report into a page of the results site. The pilots do not wait for it, but their results are published only through it.
 
 | # | Branch | Scope | Depends on | Milestone |
 | --- | --- | --- | --- | --- |
@@ -150,7 +157,8 @@ There are three tracks, which can proceed in parallel:
 | 10 | `feat/icl` (done) | ICL baselines | 6, 7 | M3 |
 | 11 | `feat/smc` | Tempered-SMC control | 3, 4 | M3 |
 | 12 | `feat/scilab` (done) | LLM-AutoSciLab baseline, with the paper's common-validation selector | 7, 9, 10 | M3 |
-| 13 | `exp/chembench` | Frozen configs, full runs, results write-up | 8, 9, 10, 11, 12 | M4 |
+| 13 | `exp/chembench` | Frozen configs, pilots, full runs, the results published on the site | 8, 9, 10, 11, 12, 14 | M4 |
+| 14 | `feat/site` | The results site on GitHub Pages, in HTML, CSS and JS: report snapshots with interactive figures | 9, 12 | M4 |
 
 ### 1. `feat/fit` (done)
 
@@ -555,10 +563,46 @@ Fig. 2a has a fourth curve, "SciLab: common validation", and restricts every met
 
 - **Scope.** This branch holds no library code. It records:
   - the frozen configs for every arm;
-  - the commands used;
-  - summary CSVs and figures;
-  - `docs/results-chembench.md`, which compares our numbers side by side with the paper's (spec §8) and explains the deviations: the LLM model, the cohort, and every D-default that matters.
-- **Raw data.** Raw run logs stay out of git.
+  - the commands used, per experiment, in `experiments/<name>/README.md`, with the worlds, seeds, arm and out dir, and what was measured;
+  - the published report snapshots, `web/results/<snapshot>/`, which `mda-impl report --site` writes (§14);
+  - the write-up, `web/index.html` and the prose it holds: the site's front page, which compares our numbers side by side with the paper's (spec §8) and explains the deviations: the LLM model, the cohort, and every D-default that matters. It links each snapshot, and draws the figures of the one it names.
+- **Pilots.** A pilot is a subset of its arm's full grid: the same arm file, out dir and cache. The full run then resumes from the pilot's cells and does not pay for them twice. The hybrid pilot (§8, "Remaining") is the first experiment.
+- **Publishing.** Each snapshot (the hybrid pilot, then each arm's full run, then Fig. 2 as a whole) reaches `main`, and so the site, through its own small PR from this branch. This departs from one PR per branch, so that supervisors see results while the runs go on, and see only results that were reviewed.
+- **Raw data.** Raw run logs, transcripts, manifests and the LLM cache stay out of git, as before. The site publishes only what a snapshot's page shows and its data files (§14).
+
+### 14. `feat/site`
+
+- **Why.** Results are shared with supervisors on a site at `https://yuta0no.github.io/mda-impl/`, rather than as a Markdown file and PNGs in the repo. Its figures are interactive: a reader can hover over a point to get its value and interval, hide arms, and open any world or cell, not only the ones the paper shows.
+- **Visibility.** The repo is public, so the site is public too: GitHub Pages serves private sites only on Enterprise plans. Anything that should not be public stays off it, as the raw data does (§13).
+- **Scope.**
+  - **The site.** It is a static site written by hand in HTML, CSS and JS, in `web/`, with no static-site generator and no build step: what is in `web/` is what is served. The pages:
+    - `web/index.html`, the front page and the write-up (§13): what the project is, the headline numbers, the figures of the snapshot it names, and the deviations from the paper. Its prose is written in the HTML; its numbers are not typed in but read from the snapshot's data.
+    - `web/snapshot.html?s=<snapshot>`, one page for every snapshot: provenance, the pass-rate table, and every figure. One page serves them all, so a new snapshot needs no new HTML.
+    - `web/results/index.json`, the list of snapshots, newest first, which the pages read to link them. `--site` adds each snapshot to it.
+    - The spec, this blueprint and the cost estimate stay Markdown in `docs/`, linked from the site to their GitHub views, which render their math and Mermaid diagrams.
+  - **Snapshots.** `mda-impl report --site web/results/<snapshot>` writes the report as before and, beside it, the snapshot's data (`mda/site.py`). Python writes data only, never HTML:
+    - `data/*.json`, tidy tables, one row per value: each arm's nMSLE and pass per cell and budget, each aggregate with its interval and counts, the cohort, the contrasts, the paper's numbers of spec §8 (each marked as reported in the text or read off a figure), and the storyboard of every hybrid cell. The numbers are those of `summary.json`, from the same estimators; the site's JS computes no statistic. Non-finite numbers are the strings of a run log. Each file carries a `schema` version, which the JS checks.
+    - `figs/*.png` and `*.pdf`, the static figures of `report`, which follow the paper's layout, for comparison by eye and for printing. The page links them beside each interactive figure.
+    - Provenance, in `data/provenance.json`: the snapshot's name and date, the git SHA the report and each arm's runs used and whether their trees were dirty, each arm's file, hash, model and cell counts (done, failed, missing), its LLM totals (calls, tokens, cost) from the manifests, and the report's settings. Only these fields of a manifest are published, not its command lines or paths.
+    - A snapshot is not rewritten once it is published: a rerun of the report goes in a new snapshot. `--site` refuses a snapshot dir that exists, unless given `--overwrite`.
+  - **The JS.** Plain ES modules in `web/assets/js/`, with no framework and no bundler. `data.js` fetches and checks a snapshot's files; `figures.js` builds each figure's Vega-Lite 5 spec from the data and draws it with vega-embed; one module per page wires up the controls. Vega, Vega-Lite and vega-embed are loaded from jsDelivr at pinned versions. They are the only third-party code. The figures:
+    - Fig. 2a: the four curves with their 95% bands, on a log axis, with the cohort's counts; a tooltip with the value, interval and counts; a legend that hides and shows arms; and the paper's reported values (the 15.8% pass rate, the ratios at $B = 20$ and 25) beside ours.
+    - A world explorer: pick a world, or filter by canonical and compound, to get each seed's nMSLE against $B$ for every arm, and its passes at $B$ = 15, 20 and 25.
+    - The storyboard (Fig. 2b) of any hybrid cell, chosen by world and seed, with `hybrid/c10/0` first: stacked weights with each law's expression in the tooltip, expansions marked with their counts, and nMSLE and the pool size below.
+    - Pass rates: ours against the paper's, with intervals, and a world × arm grid of passes at a chosen $B$.
+    - Figs. 6 and 7, once their arms have logs.
+  - **The CSS.** One stylesheet, `web/assets/site.css`. Its colours are tokens on `:root`, with a dark theme under `prefers-color-scheme`. The figures' colours come from the dataviz palette already used by `report`, so a site figure and its static twin look the same. The layout works at phone width, so supervisors can read it on a phone.
+  - **Deployment.** `.github/workflows/pages.yml`: on a push to `main` that touches `web/**`, or by hand, it uploads `web/` with `actions/upload-pages-artifact` and deploys it with `actions/deploy-pages`. On a pull request it runs only the checks below, so a PR that breaks the site fails. The site deploys from `main` only (§13, "Publishing"). Once, by hand: Settings → Pages → Source: GitHub Actions.
+  - The README links the site.
+  - Local preview: `python -m http.server -d web`. The pages fetch their data, so opening them as `file://` does not work.
+- **Dependencies.** None in Python. The JS libraries are pinned in the HTML.
+- **Tests.** `tests/test_site.py`, in pytest, which needs no browser:
+  - A snapshot of a runs dir of toy arms: every number in `data/*.json` equals `summary.json`'s, every file has its `schema`, and every static figure the data names exists.
+  - Provenance: the fields listed above, read from the toy arms' manifests, and none of the fields that stay private.
+  - `--site` refuses an existing snapshot dir without `--overwrite`, and adds the snapshot to `web/results/index.json`.
+  - The site's files: every local link and `src` in `web/*.html` resolves, every snapshot in `index.json` has its data, and every third-party script has a pinned version.
+  - The JS is checked by hand, not by a test runner: in a browser, at desktop and phone widths, in light and dark themes, on the toy snapshot and then on the pilot's, before the first snapshot is published.
+- **Done when** the hybrid pilot's snapshot is on the live site.
 
 ## Milestones
 
@@ -567,7 +611,7 @@ Fig. 2a has a fourth curve, "SciLab: common validation", and restricts every met
 | M1: MDA without an LLM (reached) | The fixed-library arm runs on all 171 cells with no API cost | Every canonical-world cell passes at $B = 15$ (Fig. 6). Reached: 27 of 27, and 53 of the 171 cells (§6) |
 | M2: Hybrid MDA | The pilot's cost is measured, then all 171 cells run | Pass rate near 74.9% at $B = 20$ and 78.4% at $B = 25$. The pool trajectory looks like Fig. 2b: expansions are rare and the cap drops to 6 once the fit is adequate |
 | M3: Baselines and controls | The random-design, fixed-scale-BIC, SMC, ICL and LLM-AutoSciLab arms run | Hybrid minus fixed pass rate at $B = 15$ is about +33 points. The CMA-ES/random nMSE ratio is below 1 under both backends. ICL and LLM-AutoSciLab are worse than MDA; the baseline passes about 16% of the cells at $B = 20$ and 25 |
-| M4: Write-up | `docs/results-chembench.md` is merged | Every number in spec §8 is reproduced, or the difference is explained |
+| M4: Write-up | The site is live with the write-up and the full runs' snapshots, merged into `main` | Every number in spec §8 is reproduced, or the difference is explained |
 
 The paper's numbers come from GPT-5.6-Luna, and ours from Claude Haiku 5.5, so matching the trends and orders of magnitude is the realistic target. Matching to the last digit is not.
 
@@ -577,7 +621,8 @@ The paper's numbers come from GPT-5.6-Luna, and ours from Claude Haiku 5.5, so m
 - **Commits.** Messages start with `add:`, `update:`, `fix:` or `rm:`, as in the existing history.
 - **Hyperparameters.** Every hyperparameter lives in `MDAConfig` (the ICL baselines' own, in `ICLConfig`, §10; the SciLab baseline's, in `ScilabConfig`, §12), never inline, with a comment citing the paper location or a D-number from the spec. Functions take the values as arguments, and read their keyword defaults from `mda.config.DEFAULTS`. A new field also goes into `tests/test_config.py`, which checks every default against the spec. When a default changes, update the spec in the same PR.
 - **Tests.** Tests never call the Claude API, and need no Julia; use `FakeLLM` or a fake `Proposer`, and the fake PySR regressor of `tests/test_scilab.py`. Array-typed functions use the jaxtyping aliases in `mda.arrays`, so pytest checks shapes at run time.
-- **Dependencies.** Add them with `uv add`, in the branch that first needs them: `scipy` (`feat/fit`, added), `cma` (`feat/design`, added), `matplotlib` (`feat/analysis`, added); `pysr`, `scikit-learn`, `pandas`, `sympy`, `rich` and `pydantic` (`feat/scilab`, added).
+- **Dependencies.** Add them with `uv add`, in the branch that first needs them: `scipy` (`feat/fit`, added), `cma` (`feat/design`, added), `matplotlib` (`feat/analysis`, added); `pysr`, `scikit-learn`, `pandas`, `sympy`, `rich` and `pydantic` (`feat/scilab`, added). The site adds no Python dependency (§14).
+- **Results.** Results reach supervisors through the site (§14): a report snapshot under `web/results/`, merged into `main`. They do not go out as files committed elsewhere in the repo.
 - **Vendored code.** `src/mda/_vendor` stays identical to upstream but for the changes its README lists: relative imports and, since `feat/scilab`, three seams. What we change in the baseline's behaviour lives in `mda/scilab.py`, as subclasses.
 
 ## Cost and compute
