@@ -2,6 +2,7 @@ import json
 import math
 import re
 import shutil
+import subprocess
 from dataclasses import replace
 from html.parser import HTMLParser
 from pathlib import Path
@@ -28,6 +29,7 @@ from mda.config import DEFAULTS
 from mda.grid import MANIFEST, Arm, cell_path, run_grid, select_worlds
 from mda.run import Evaluation, ModelRecord, RunLog, StepRecord
 from mda.site import INDEX, SCHEMA, check_target, paper_numbers, write_snapshot
+from mda.site import _code_state as real_code_state  # the fixture `code_version` replaces it
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
@@ -252,8 +254,15 @@ def read(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"), parse_constant=refuse)
 
 
+def clean_code(results: Path, checkout: Path | None = None) -> dict[str, Any]:
+    return {"sha": SHA, "dirty": False}
+
+
 @pytest.fixture(autouse=True)
 def code_version(monkeypatch):
+    """The code version of every snapshot and run of a test, whatever the checkout the tests run
+    in. `test_code_state_*` call the real `_code_state` on a repository of their own."""
+    monkeypatch.setattr(mda.site, "_code_state", clean_code)
     monkeypatch.setattr(mda.grid, "_git_state", lambda: {"sha": SHA, "dirty": False})
 
 
@@ -275,7 +284,7 @@ class Published:
 def published(tmp_path_factory) -> Published:
     """A report on the toy runs dir, published once as the snapshot `toy`. The tests read it."""
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(mda.grid, "_git_state", lambda: {"sha": SHA, "dirty": False})
+        mp.setattr(mda.site, "_code_state", clean_code)
         return Published(tmp_path_factory.mktemp("published"))
 
 
@@ -861,6 +870,80 @@ def test_manifest_of_a_real_grid_gives_the_arm_s_provenance(tmp_path):
     assert quick["llm"] is None and quick["batch"] is None
     board = read(site / "data" / "worlds" / f"{worlds[0]}.json")["storyboard"]
     assert len(table(board["laws"])) == 2 * 5  # the nine seed laws: five and the rest, per seed
+
+
+def git(repo: Path, *args: str) -> str:
+    done = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, check=True)
+    return done.stdout.strip()
+
+
+@pytest.fixture
+def checkout(tmp_path) -> Path:
+    """A git repository with one commit: some code, a page, and the index of its results dir."""
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "code.py").write_text("x = 1\n")
+    (repo / "web" / "results").mkdir(parents=True)
+    (repo / "web" / "index.html").write_text("<p>a page</p>\n")
+    (repo / "web" / "results" / INDEX).write_text('{"schema": 1, "snapshots": []}\n')
+    git(repo, "init", "-q")
+    git(repo, "add", ".")
+    who = [
+        "-c",
+        "user.name=A test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+    ]
+    git(repo, *who, "commit", "-q", "-m", "first")
+    return repo
+
+
+def test_code_state_is_the_commit_and_whether_anything_but_the_snapshots_changed(checkout):
+    results = checkout / "web" / "results"
+    head = git(checkout, "rev-parse", "HEAD")
+    assert len(head) == 40
+    assert real_code_state(results, checkout / "src") == {"sha": head, "dirty": False}
+    # A snapshot not committed yet, one being written, and the index that lists them: data
+    for name in ("new", ".newer.tmp"):
+        (results / name / "data").mkdir(parents=True)
+        (results / name / "data" / "provenance.json").write_text("{}")
+    (results / INDEX).write_text('{"schema": 1, "snapshots": [{"name": "new"}]}\n')
+    assert real_code_state(results, checkout / "src") == {"sha": head, "dirty": False}
+    # A page beside the results dir, or the code, is not
+    (checkout / "web" / "index.html").write_text("<p>another page</p>\n")
+    assert real_code_state(results, checkout / "src") == {"sha": head, "dirty": True}
+    git(checkout, "checkout", "-q", "--", "web/index.html")
+    assert real_code_state(results, checkout / "src") == {"sha": head, "dirty": False}
+    (checkout / "src" / "new_module.py").write_text("y = 2\n")
+    assert real_code_state(results, checkout / "src") == {"sha": head, "dirty": True}
+
+
+def test_code_state_with_the_snapshots_outside_the_checkout_or_without_one(checkout, tmp_path):
+    head = git(checkout, "rev-parse", "HEAD")
+    elsewhere = tmp_path / "elsewhere" / "results"
+    assert real_code_state(elsewhere, checkout) == {"sha": head, "dirty": False}
+    # Then nothing of the checkout is set apart, its own results dir included
+    (checkout / "web" / "results" / "new.json").write_text("{}")
+    assert real_code_state(elsewhere, checkout) == {"sha": head, "dirty": True}
+    assert real_code_state(checkout, checkout) == {"sha": head, "dirty": True}  # nor all of it
+    assert real_code_state(elsewhere, tmp_path) == {"sha": None, "dirty": None}  # not a checkout
+
+
+def test_snapshot_written_into_its_checkout_does_not_make_the_code_dirty(checkout, monkeypatch):
+    """The state is taken for the results dir, before the snapshot's files are written: neither
+    this snapshot nor the one written before it and not committed counts as a change."""
+    monkeypatch.setattr(mda.site, "_code_state", lambda results: real_code_state(results, checkout))
+    runs = make_runs(checkout.parent / "runs")
+    summary = make_report(runs, checkout.parent / "out")
+    head = git(checkout, "rev-parse", "HEAD")
+    for name in ("first", "second"):
+        site = write_snapshot(checkout / "web" / "results" / name, summary, now=NOW)
+        assert read(site / "data" / "provenance.json")["code"] == {"sha": head, "dirty": False}
+    (checkout / "src" / "code.py").write_text("x = 2\n")
+    site = write_snapshot(checkout / "web" / "results" / "third", summary, now=NOW)
+    assert read(site / "data" / "provenance.json")["code"] == {"sha": head, "dirty": True}
 
 
 def test_provenance_records_the_settings_the_report_was_given(tmp_path):

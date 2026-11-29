@@ -32,6 +32,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -161,6 +162,7 @@ def write_snapshot(
     """
     site = check_target(site_dir, overwrite=overwrite)
     name = site.name
+    code = _code_state(site.parent)  # the snapshots' directory apart
     s = json.loads(json.dumps(_strict(dict(summary))))  # as its summary.json: keys are strings
     settings = s["settings"]
     worlds, seeds = list(settings["world_ids"]), list(settings["seeds"])
@@ -192,7 +194,7 @@ def write_snapshot(
             figures.append([Path(file).stem, file])
         _write(
             tmp / "data" / "provenance.json",
-            _provenance(s, arms, cells, name=name, title=title or name, date=date),
+            _provenance(s, arms, cells, name=name, title=title or name, date=date, code=code),
         )
         _write(tmp / "data" / "aggregates.json", _aggregates(s, figures))
         _write(tmp / "data" / "passes.json", _passes(arms, cells, settings["pass_budgets"]))
@@ -295,6 +297,7 @@ def _provenance(
     name: str,
     title: str,
     date: str,
+    code: Mapping[str, Any],
 ) -> dict[str, Any]:
     settings = s["settings"]
     canonical = set(canonical_worlds())
@@ -303,7 +306,7 @@ def _provenance(
         "name": name,
         "title": title,
         "date": date,
-        "code": grid._git_state(),  # of the code that wrote the report
+        "code": dict(code),  # of the code that wrote the report
         "grid": {
             "worlds": _table(
                 ["world", "kind"],
@@ -330,6 +333,30 @@ def _provenance(
         "arms": [_arm_provenance(arm, cells) for arm in arms.values()],
         "missing_arms": [_public(spec) for spec in s["missing_arms"]],
     }
+
+
+def _code_state(results: Path, checkout: Path | None = None) -> dict[str, Any]:
+    """The commit of the code that writes a snapshot, and whether its working tree differs from
+    it: what `mda.grid` records of a run, but for the files under `results`, the directory of the
+    snapshots. A snapshot is written there before it is committed, and is data, not code: it must
+    not make the next one look as if it came from changed code. `checkout` is a directory of the
+    code's git checkout (default: this package's)."""
+
+    def git(*args: str, at: Path) -> str:
+        done = subprocess.run(["git", *args], cwd=at, capture_output=True, text=True, check=True)
+        return done.stdout.strip()
+
+    try:
+        here = Path(__file__).resolve().parent if checkout is None else checkout
+        top = Path(git("rev-parse", "--show-toplevel", at=here))
+        where = results.resolve()
+        paths = ["."]  # the whole checkout, seen from its top
+        if where != top and where.is_relative_to(top):
+            paths.append(f":(exclude){where.relative_to(top).as_posix()}")
+        changes = git("status", "--porcelain", "--", *paths, at=top)
+        return {"sha": git("rev-parse", "HEAD", at=top), "dirty": bool(changes)}
+    except (OSError, subprocess.CalledProcessError):  # no git, or not a checkout
+        return {"sha": None, "dirty": None}
 
 
 def _arm_provenance(arm: ArmLogs, cells: Sequence[Cell]) -> dict[str, Any]:
