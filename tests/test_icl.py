@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import mda.cli
+from mda.analysis import cohort, grid_cells, load_arm
 from mda.bench import BOUNDS, INPUT_NAMES, World, WorldSpec
 from mda.config import DEFAULTS, ICL_DEFAULTS, ICLConfig
 from mda.design import random_design
@@ -278,6 +279,8 @@ def test_forecast_reply_is_parsed(text):
         ('{"predictions": [NaN, 2, 3]}', r"prediction \[0\]"),
         ('{"predictions": [1, Infinity, 3]}', r"prediction \[1\]"),
         ('{"predictions": [1, null, 3]}', r"prediction \[1\]"),
+        # An integer too large for a float, which `math.isfinite` cannot take
+        pytest.param(f'{{"predictions": [1, {10**400}, 3]}}', r"prediction \[1\]", id="huge int"),
     ],
 )
 def test_malformed_forecast_reply_is_refused(text, message):
@@ -307,6 +310,10 @@ def test_design_reply_is_parsed_with_bounds_inclusive():
         ({"Enz": None}, "Enz is not a finite number"),
         ({"pH": True}, "pH is not a finite number"),
         ({"extra": 1}, r"unknown inputs \['extra'\]"),
+        pytest.param({"Enz": 10**400}, "Enz is not a finite number", id="huge int"),
+        # Shown as the reply gave them: at the prompt's 4 digits they would read as their bounds
+        ({"T": 368.04}, r"T=368.04 is outside \[278, 368\]"),
+        ({"C_A": 100.00001}, r"C_A=100.00001 is outside \[0.01, 100\]"),
     ],
 )
 def test_malformed_design_reply_is_refused(change, message):
@@ -345,6 +352,11 @@ def test_forecast_sends_the_prompt_with_the_schema_and_call_id():
         (unusable(StopReason.OTHER, "pause_turn"), "the reply stopped with other (pause_turn)"),
         ('{"predictions": [1]}', "expected 2 predictions, got 1"),
         ("not json", 'the reply has no JSON object with "predictions"'),
+        pytest.param(
+            f'{{"predictions": [{10**400}, 2]}}',
+            f"prediction [0] is not a finite number: {10**400}",
+            id="huge int",
+        ),
     ],
 )
 def test_unusable_forecast_is_retried_with_the_error_appended(first, error):
@@ -782,9 +794,10 @@ def test_grid_resumes_and_refuses_what_disagrees(tmp_path, source):
     # Other budgets are another arm
     with pytest.raises(GridError, match=r"icl differing in \['budgets'\]"):
         run(icl_arm("mda", budgets=(3, 5)))
-    # Another design
-    with pytest.raises(GridError, match="design 'mda' against 'llm'"):
+    # Another design, and nothing said of the settings, which are the same
+    with pytest.raises(GridError, match="design 'mda' against 'llm'") as e:
         run_icl_grid(icl_arm("llm", "icl-mda"), [C0], [0], out_dir=out, client=fake_client)
+    assert "differing in" not in str(e.value)
     # An MDA arm in the ICL out dir, and the ICL arm in an MDA out dir
     with pytest.raises(GridError, match="another arm"):
         run_grid(Arm("x", "null", SMALL), [C0], [0], out_dir=out)
@@ -816,13 +829,55 @@ def test_missing_or_short_source_logs_stop_the_run_before_anything_is_written(tm
             source=source,
             client=fake_client,
         )
-    with pytest.raises(GridError, match="2 observations|fewer than B = 25"):
+    with pytest.raises(GridError, match="5 observations, fewer than B = 25"):
         run_icl_grid(
             ICLArm("icl-mda", "mda"), [C0], [0], out_dir=out, source=source, client=fake_client
         )
     with pytest.raises(GridError, match="not the out dir of an MDA arm"):
         run_icl_grid(
             icl_arm("mda"), [C0], [0], out_dir=out, source=tmp_path / "nowhere", client=fake_client
+        )
+    assert not out.exists()
+
+
+def half_a_log(path: Path) -> None:
+    path.write_text(path.read_text()[:100])
+
+
+def another_cells_log(path: Path) -> None:
+    path.write_text(path.with_name("s0.json").read_text())
+
+
+def step_without_an_observation(path: Path) -> None:
+    log = json.loads(path.read_text())
+    log["steps"][1]["x"] = None
+    path.write_text(json.dumps(log))
+
+
+@pytest.mark.parametrize(
+    ("damage", "message"),
+    [
+        (half_a_log, r"s1.json: cannot be read \(JSONDecodeError"),
+        (another_cells_log, r"s1.json: cannot be read .*holds \(c0_michaelis_menten, 0\)"),
+        (step_without_an_observation, r"s1.json: cannot be read .*a step without an observation"),
+    ],
+)
+def test_unreadable_source_log_stops_the_run_before_anything_is_written(
+    tmp_path, source, damage, message
+):
+    damaged = tmp_path / "hybrid"
+    shutil.copytree(source, damaged)
+    damage(cell_path(damaged, C0, 1))
+    out = tmp_path / "out"
+    with pytest.raises(GridError, match=message):
+        run_icl_grid(
+            icl_arm("mda"),
+            [C0],
+            [0, 1],
+            out_dir=out,
+            source=damaged,
+            cache_dir=tmp_path / "c",
+            client=fake_client,
         )
     assert not out.exists()
 
@@ -1032,6 +1087,33 @@ def test_batch_fills_the_cache_and_the_cells_replay_it(tmp_path, source):
     )
 
 
+def no_client(config, cache_dir, transcript) -> FakeLLM:
+    raise AssertionError("no client is needed when no cell is left to run")
+
+
+def test_batch_step_is_skipped_when_no_cell_is_left_to_run(tmp_path, source):
+    out = tmp_path / "out"
+    run = lambda client: run_icl_grid(  # noqa: E731
+        icl_arm("mda"),
+        [C0],
+        [0],
+        out_dir=out,
+        source=source,
+        cache_dir=tmp_path / "c",
+        batch=True,
+        poll_interval=0.0,
+        client=client,
+    )
+    first = run(fake_client)
+    assert first.batch is not None and first.batch["calls_batched"] == 3
+    # Every cell is done: no batch step, so no client is built and no batch submitted
+    again = run(no_client)
+    assert again.skipped == ((C0, 0),) and again.batch is None
+    runs = json.loads((out / MANIFEST).read_text())["runs"]
+    assert "batch" in runs[0] and "batch" not in runs[1]
+    assert [p.name for p in (out / "batches").iterdir()] == ["fakebatch_1.json"]
+
+
 def test_batch_matches_the_synchronous_requests(tmp_path, source):
     X, y = history(source)
     calls = forecast_calls(C0, 0, (X, y), call_prefix="p", config=SMALL)
@@ -1091,6 +1173,27 @@ def test_run_batch_leaves_unanswered_requests_to_the_synchronous_path(tmp_path):
     )
 
 
+def test_run_batch_counts_a_request_without_a_result_as_unanswered(tmp_path):
+    class Lossy(FakeLLM):
+        """A provider whose results leave one request out."""
+
+        def _batch_results(self, batch_id: str) -> dict[str, Reply | str]:
+            results = super()._batch_results(batch_id)
+            del results["r00001"]
+            return results
+
+    llm = Lossy(lambda r: "from the batch", cache_dir=tmp_path)
+    totals = run_batch(llm, batch_calls(3), state_dir=tmp_path / "s", poll_interval=0.0)
+    assert (totals["calls_batched"], totals["calls_failed"]) == (2, 1)
+    state = json.loads((tmp_path / "s" / "fakebatch_1.json").read_text())
+    assert (state["status"], state["stored"], state["failed"]) == ("collected", 2, 1)
+    # The request left out is not in the cache, so a run sends it on its own
+    sync = FakeLLM(["sent alone"], cache_dir=tmp_path)
+    assert sync.complete("sys", "user 1", call_id="b/c1/try1").text == "sent alone"
+    assert sync.complete("sys", "user 0", call_id="b/c0/try1").text == "from the batch"
+    assert (sync.n_sent, sync.n_cached) == (1, 1)
+
+
 def test_run_batch_waits_for_the_batch_to_end(tmp_path):
     llm = FakeLLM(lambda r: "ok", cache_dir=tmp_path)
     llm.batch_polls = 3
@@ -1114,10 +1217,7 @@ def test_batch_left_by_a_killed_run_is_collected_not_resubmitted(tmp_path):
     assert state["status"] == "submitted" and len(state["requests"]) == 3
     # The next run, with one call more: the first three come from the batch already submitted
     totals = run_batch(llm, batch_calls(4), state_dir=tmp_path / "s", sleep=lambda _: None)
-    assert totals["batches"] == ["fakebatch_2", "fakebatch_1"] or set(totals["batches"]) == {
-        "fakebatch_1",
-        "fakebatch_2",
-    }
+    assert totals["batches"] == ["fakebatch_1", "fakebatch_2"]  # the earlier batch first
     assert [r.user for r in llm.batched] == ["user 0", "user 1", "user 2", "user 3"]
     assert totals["calls_batched"] == 4
 
@@ -1125,6 +1225,67 @@ def test_batch_left_by_a_killed_run_is_collected_not_resubmitted(tmp_path):
 def test_run_batch_needs_a_cache():
     with pytest.raises(ValueError, match="cache_dir"):
         run_batch(FakeLLM([]), batch_calls(1), state_dir="unused")
+
+
+# The report (`mda.analysis`)
+
+
+def fails_at_four(config, cache_dir, transcript) -> FakeLLM:
+    """A client whose forecast from 4 observations is cut short at every attempt."""
+
+    def script(request: Request) -> Reply:
+        cut = request.system == FORECAST_SYSTEM and request.user.count(" -> r0=") == 4
+        return unusable() if cut else answer(request)
+
+    return FakeLLM(script, pricing=PRICE, cache_dir=cache_dir, transcript=transcript)
+
+
+def test_report_loads_the_out_dirs_of_both_arms(tmp_path, source):
+    # The contract with `mda.analysis` (blueprint §9 and §10), on out dirs as `run_icl_grid`
+    # writes them: with a manifest, transcripts, the batch's state dir, and a failed forecast
+    runs = tmp_path / "runs"
+    assert run_icl_grid(
+        icl_arm("mda"),
+        [C0, C1],
+        [0, 1],
+        out_dir=runs / "icl-mda",
+        source=source,
+        cache_dir=tmp_path / "c",
+        batch=True,
+        poll_interval=0.0,
+        client=fails_at_four,
+    ).ok
+    assert run_icl_grid(
+        icl_arm("llm", budgets=(3, 5)),
+        [C0],
+        [0, 1],
+        out_dir=runs / "icl-llm",
+        cache_dir=tmp_path / "c",
+        client=fake_client,
+    ).ok
+    assert (runs / "icl-mda" / "batches" / "fakebatch_1.json").is_file()
+
+    every = grid_cells([C0, C1], [0, 1])
+    arms = {}
+    for name, cells, bs in (("icl-mda", every, (3, 4, 5)), ("icl-llm", every[:2], (3, 5))):
+        arm = arms[name] = load_arm(runs / name)
+        assert (arm.name, arm.cells, arm.budgets) == (name, cells, bs)
+        assert arm.passed is None and arm.kind == "nMSLE curves"  # an ICL log has no passes
+        for world, seed in cells:
+            log = ICLLog.from_json(cell_path(runs / name, world, seed).read_text())
+            assert arm.nmsle[world, seed] == {s.budget: s.eval.nmsle for s in log.steps}
+    # The failed forecast is the string "inf" in the log, and infinite here
+    assert [curve[4] for curve in arms["icl-mda"].nmsle.values()] == [float("inf")] * 4
+    assert all(np.isfinite(curve[b]) for curve in arms["icl-mda"].nmsle.values() for b in (3, 5))
+
+    # Compared with the arm it replayed and with the other baseline: the cells where each is
+    # finite at the budgets it has
+    hybrid = load_arm(source)
+    assert hybrid.passed is not None and hybrid.name == "hybrid"
+    group = [hybrid, arms["icl-mda"], arms["icl-llm"]]
+    assert cohort(group, every, (3, 5)) == every[:2]  # icl-llm ran C0 alone
+    assert cohort(group[:2], every, (3, 5)) == every
+    assert cohort(group[:2], every, (3, 4, 5)) == []  # every icl-mda cell failed at B = 4
 
 
 # The command line
