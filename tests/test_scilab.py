@@ -15,7 +15,10 @@ import sympy
 import mda.cli
 import mda.scilab
 from mda._vendor.autoscilab.data.store import ExperimentStore
-from mda._vendor.autoscilab.equation_learner.learner import EquationLearner
+from mda._vendor.autoscilab.equation_learner.learner import (
+    EquationLearner,
+    _exponent_range_from_slopes,
+)
 from mda._vendor.autoscilab.llm.prompts import SYSTEM_PROMPT, LLMProposal, SearchRegion
 from mda._vendor.autoscilab.oracle.base import OracleResult
 from mda.analysis import load_arm, report
@@ -31,11 +34,13 @@ from mda.scilab import (
     PROPOSAL_SCHEMA,
     SCHEMA,
     CommonValidationLearner,
+    PySRError,
     ScilabArm,
     ScilabCall,
     ScilabClient,
     ScilabEvaluation,
     ScilabLog,
+    ScilabLoop,
     ScilabOracle,
     ScilabReplyError,
     constant_candidate,
@@ -467,6 +472,157 @@ def test_constant_is_the_law_when_nothing_else_can_be_scored():
     assert scored.r2 == 0.0 and scored.is_valid()
 
 
+def store_of(X: np.ndarray, y: np.ndarray) -> ExperimentStore:
+    store = ExperimentStore(HIDDEN_WORLD, list(INPUT_NAMES))
+    for row, rate in zip(X.tolist(), y.tolist(), strict=True):
+        store.add(OracleResult(dict(zip(INPUT_NAMES, row, strict=True)), rate, HIDDEN_WORLD, 0.01))
+    return store
+
+
+def power_law_inputs(learner: CommonValidationLearner) -> list[str]:
+    """The inputs of the power-law candidate, read off its form `c * C_A^a * Enz^b`."""
+    form = learner.candidates[learner.sources.index("power-law")].skeleton_str
+    return [term.split("^")[0] for term in form.split(" * ")[1:]]
+
+
+def test_power_law_prefit_sees_the_inputs_the_hypothesis_names():
+    """Upstream's variable filter is applied before its prefit as before PySR."""
+    store, oracle = saturating_store(15)
+    learner = CommonValidationLearner(oracle, n_iterations=7)
+    learner.fit(store, GOAL, MM, relevant_vars=["C_A", "Enz"])
+    assert power_law_inputs(learner) == ["C_A", "Enz"]
+    power = learner.candidates[learner.sources.index("power-law")]
+    assert power.law_str.startswith(SIGNATURE)  # the law still takes all seven
+    learner.fit(store, GOAL, MM)
+    assert power_law_inputs(learner) == list(INPUT_NAMES)
+
+
+def test_exponent_range_of_the_pysr_fit_is_drawn_from_the_training_rows():
+    """Upstream bounds PySR's exponents by the log-log slopes of every observation, the
+    validation rows among them. Here they are the training rows', as for everything fitted
+    (D26)."""
+    store, oracle = saturating_store(15)
+    X, y = store.to_arrays()
+    val = validation_rows(15)
+    learner = CommonValidationLearner(oracle, n_iterations=7)
+    learner.fit(store, GOAL, MM)
+    ours = _exponent_range_from_slopes(store_of(X[~val], y[~val]), oracle)
+    assert ours is not None and ours != _exponent_range_from_slopes(store, oracle)
+    assert FakeRegressor.fitted[-1].kwargs["constraints"] == {"^": ours}
+    # The three training rows of five observations are too few for slopes, so the range is the
+    # one upstream reads off the hypothesis; upstream itself would take the five rows' slopes
+    few, _ = saturating_store(5)
+    learner.fit(few, GOAL, "C0 * Enz * C_A**2")
+    assert FakeRegressor.fitted[-1].kwargs["constraints"] == {"^": (1.0, 3.0)}
+    assert _exponent_range_from_slopes(few, oracle) not in (None, (1.0, 3.0))
+
+
+class UnscoredLaw(FakeRegressor):
+    """A fit whose exported law has no value at any condition, though the model predicts."""
+
+    def sympy(self):
+        return sympy.log(sympy.Symbol(self.columns[0]) - 1000)
+
+
+class NoPredictions(FakeRegressor):
+    def predict(self, X):
+        raise ValueError("Failed to evaluate the expression")
+
+
+class NoExport(FakeRegressor):
+    def sympy(self):
+        raise ValueError("no sympy form")
+
+
+class BrokenFit(FakeRegressor):
+    def fit(self, X, y):
+        raise RuntimeError("Julia died")
+
+
+def use_regressor(monkeypatch, regressor: type[FakeRegressor]) -> None:
+    monkeypatch.setattr(sys.modules["pysr"], "PySRRegressor", regressor)
+
+
+def test_law_without_a_validation_score_is_no_candidate(monkeypatch):
+    """A PySR law that cannot be evaluated on the validation rows is dropped, as upstream drops
+    a fit that is not valid. Kept, its undefined R² would make it the best of this pool, where
+    it is listed first."""
+    use_regressor(monkeypatch, UnscoredLaw)
+    store, oracle = saturating_store(5)
+    learner = CommonValidationLearner(oracle, n_iterations=7)
+    best = learner.fit(store, GOAL, "unknown")
+    assert len(FakeRegressor.fitted) == 1  # PySR ran, on three rows: too few for a power law
+    assert learner.sources == ["constant"] and best is learner.candidates[0]
+    assert best is not None and best.is_valid()
+
+
+@pytest.mark.parametrize("regressor", [NoPredictions, NoExport])
+def test_pysr_law_that_cannot_be_predicted_or_exported_is_no_candidate(monkeypatch, regressor):
+    """Failures of the law PySR found: upstream goes on without a symbolic candidate, and so
+    does the run."""
+    use_regressor(monkeypatch, regressor)
+    store, oracle = saturating_store()
+    learner = CommonValidationLearner(oracle, n_iterations=7)
+    best = learner.fit(store, GOAL, MM, skeleton_families=[MM])
+    assert len(FakeRegressor.fitted) == 1
+    assert learner.sources == ["skeleton", "power-law", "constant"]
+    assert best is learner.candidates[0]
+
+
+def test_pysr_that_cannot_be_fitted_or_imported_raises(monkeypatch):
+    """PySR failing is not a failure of a law: the run would have no symbolic fit, and be
+    recorded as complete. Upstream raises when PySR is not installed, and goes on without a
+    candidate after a fit that raises."""
+    store, oracle = saturating_store()
+    learner = CommonValidationLearner(oracle, n_iterations=7)
+    use_regressor(monkeypatch, BrokenFit)
+    with pytest.raises(PySRError, match="the PySR fit raised RuntimeError: Julia died"):
+        learner.fit(store, GOAL, MM, skeleton_families=[MM])
+    monkeypatch.setitem(sys.modules, "pysr", None)  # `import pysr` now raises
+    monkeypatch.setattr(learner, "_skeleton_fit_one", lambda *_: pytest.fail("fitted first"))
+    with pytest.raises(PySRError, match="PySR cannot be imported .*ModuleNotFoundError"):
+        learner.fit(store, GOAL, MM, skeleton_families=[MM])
+    assert learner.fit(saturating_store(4)[0], GOAL, MM) is None  # too few to need PySR
+
+
+def test_memory_derived_candidates_use_the_same_split():
+    """App. B.3: "memory-derived candidates use this same split". Upstream offers its
+    arbitration the hypotheses its memory holds as validated, fitted on every row and scored on
+    the rows they were fitted on. None arises at the paper's settings, where nothing validates a
+    hypothesis before the final fit."""
+    store, oracle = saturating_store()
+    X, y = store.to_arrays()
+    val = validation_rows(10)
+
+    def loop_with_memory(selector: str) -> ScilabLoop:
+        client = ScilabClient(FakeLLM([]), call_prefix="p")
+        config = discovery_config(C0, 10, SCILAB_DEFAULTS, DEFAULTS)
+        loop = ScilabLoop(config, oracle=oracle, client=client, selector=selector)
+        for result in store.get_all():
+            loop._store.add(result)
+        loop._memory.add_validated_hypothesis(iteration=1, hypothesis=MM, fit_rmsle=0.1, n_data=5)
+        return loop
+
+    loop = loop_with_memory("common-validation")
+    (eq,) = loop._validated_hypothesis_candidates(top_k=5)
+    on_training_rows = loop._fit_hypothesis_expression(MM, X[~val], y[~val])
+    on_every_row = loop._fit_hypothesis_expression(MM, X, y)
+    assert on_training_rows is not None and on_every_row is not None
+    assert eq.constants == on_training_rows["constants"] != on_every_row["constants"]
+    assert eq.n_data_points == 8
+    assert eq.r2 == EquationLearner._r2(y[val], predict_law(eq.law_str, X[val]))
+    assert eq.rmsle == EquationLearner._rmsle(y[val], predict_law(eq.law_str, X[val]))
+    # It joins the pool the log records, with the R² of its own fit
+    learner = loop._eq_learner
+    assert isinstance(learner, CommonValidationLearner)
+    assert (learner.candidates, learner.sources) == ([eq], ["memory"])
+    assert learner.fitter_r2 == [on_training_rows["r2"]]
+    # Upstream's, under its own selector
+    (theirs,) = loop_with_memory("original")._validated_hypothesis_candidates(top_k=5)
+    assert theirs.constants == on_every_row["constants"] and theirs.n_data_points == 10
+    assert theirs.r2 == on_every_row["r2"]
+
+
 # The client
 
 
@@ -793,6 +949,67 @@ def test_failed_request_is_raised():
         run_budget(C0, 0, 5, FakeLLM([LLMError("down")]), call_prefix="p", scilab=ONE)
 
 
+def test_failed_request_at_the_arbitration_is_raised_too():
+    """Upstream's loop catches every exception around its arbitration call and takes the
+    candidate with the best R². The run would be recorded as complete, with a law chosen
+    without the call and no trace of the call in its log."""
+
+    def script(request: Request) -> str | Exception:
+        if ARBITRATION in request.system:
+            return LLMError("down")
+        return proposal(alternate_hypotheses=[COMPETITIVE])  # two laws that fit c0: a choice
+
+    llm, trace = FakeLLM(script), io.StringIO()
+    with pytest.raises(LLMError, match="down"):
+        run_budget(C0, 0, 10, llm, call_prefix="p", scilab=ONE, trace=trace)
+    assert ARBITRATION in llm.requests[-1].system and len(proposals(llm)) == 2
+    assert "[LLM arbitration] failed (down), falling back to max R²" in trace.getvalue()
+
+
+def test_run_without_a_working_pysr_is_raised_and_not_recorded(monkeypatch):
+    use_regressor(monkeypatch, BrokenFit)
+    with pytest.raises(PySRError, match="the PySR fit raised RuntimeError: Julia died"):
+        run_budget(C0, 0, 5, FakeLLM(light), call_prefix="p", scilab=ONE)
+    # A PySR that cannot be imported stops the run before any observation or request is made,
+    # under either selector
+    monkeypatch.setitem(sys.modules, "pysr", None)
+    llm = FakeLLM(light)
+    for selector in ("common-validation", "original"):
+        with pytest.raises(PySRError, match="PySR cannot be imported .*README"):
+            run_budget(C0, 0, 5, llm, call_prefix="p", scilab=replace(ONE, selector=selector))
+    assert llm.requests == []
+
+
+def test_budgets_20_and_25_run_as_the_paper_describes():
+    """The budgets of the paper's headline numbers. Its account of the baseline: the warm sweeps
+    override the LLM's regions for "the first three batches at B=20"; and App. B.3: each run
+    "receives one final 800-iteration PySR fit; intermediate symbolic refinement is disabled,
+    including at B=20 where the upstream default would otherwise add another fit"."""
+    llm, trace = FakeLLM(light), io.StringIO()
+    settings = replace(SCILAB_DEFAULTS, budgets=(20, 25))
+    log = run_scilab_cell(C0, 0, llm, call_prefix="p", scilab=settings, trace=trace)
+    assert [(s.budget, s.status, len(s.y)) for s in log.steps] == [(20, "ok", 20), (25, "ok", 25)]
+    assert [[i.sweep for i in s.iterations] for s in log.steps] == [
+        ["C_A", "C_I", "C_B", None],
+        ["C_A", "C_I", "C_B", "C_P", None],
+    ]
+    assert [[i.phase for i in s.iterations] for s in log.steps] == [
+        ["discovery"] * 3 + ["validation"],
+        ["discovery"] * 4 + ["validation"],
+    ]
+    for step in log.steps:
+        n = step.budget // 5
+        kinds = [c.kind for c in step.llm_calls]
+        assert kinds[:n] == ["propose_experiments"] * n and kinds[n:] in ([], ["arbitrate"])
+        assert [i.n_observed for i in step.iterations] == list(range(5, step.budget + 1, 5))
+    assert len(proposals(llm)) == 4 + 5
+    # One fit per run, of 800 iterations, on the rows left by max(2, floor(0.2 B)) = 4 and 5
+    assert [(m.n, m.kwargs["niterations"]) for m in FakeRegressor.fitted] == [(16, 800), (20, 800)]
+    text = trace.getvalue()
+    assert text.count("Running final equation fitting") == 2
+    assert "Fitting equation (policy" not in text  # upstream's fit at 20 observations
+
+
 def test_log_round_trips_and_is_not_a_run_log(cell):
     log, _, _, _ = cell
     text = log.to_json()
@@ -957,6 +1174,18 @@ def test_trace_is_next_to_the_log(tmp_path):
     ctx = CellContext("scilab", C0, 2, DEFAULTS, tmp_path, tmp_path / "cache")
     assert trace_path(ctx) == tmp_path / C0 / "s2.trace.txt"
     assert trace_path(ctx).parent == ctx.log_path.parent
+
+
+def test_cell_run_again_appends_to_its_trace(tmp_path):
+    ctx = CellContext("scilab", C0, 0, DEFAULTS, tmp_path, tmp_path / "cache")
+    trace_path(ctx).parent.mkdir(parents=True)
+    trace_path(ctx).write_text("what an attempt that failed printed\n")
+    job = scilab_job(ScilabArm("scilab", scilab=ONE), fake_client)
+    log = ScilabLog.from_json(job.run(ctx, job.build(ctx)))
+    assert [s.status for s in log.steps] == ["ok"]
+    trace = trace_path(ctx).read_text()
+    assert trace.startswith("what an attempt that failed printed\n")
+    assert f"===== {C0} seed 0: budget 5 =====" in trace
 
 
 # The command line

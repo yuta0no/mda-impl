@@ -24,6 +24,11 @@ Each run's law is scored as an MDA step is (`mda.run`): RMSLE and pass on the be
 grid, nMSLE on the cell's query set. A run without a law, or whose law cannot be evaluated,
 scores infinite and does not pass.
 
+Two failures are raised and not recorded, so that the cell fails and a rerun retries it: a
+request to the LLM that fails (`LLMError`), and a PySR that cannot be imported or whose fit
+raises (`PySRError`). Upstream's loop would go on without the arbitration's reply, and without
+the symbolic fit.
+
 Upstream compiles the expressions the LLM and PySR write with `exec`, and so does this module,
 to score them as upstream would.
 """
@@ -73,7 +78,7 @@ from mda.bench import (
 )
 from mda.config import DEFAULTS, SCILAB_DEFAULTS, MDAConfig, ScilabConfig
 from mda.grid import CellContext, GridJob, GridResult, _diff, run_job
-from mda.llm import JSONSchema, LLMClient, make_llm
+from mda.llm import JSONSchema, LLMClient, LLMError, Reply, make_llm
 from mda.metrics import nmsle, passed, rmsle
 from mda.run import _encode, query_set
 
@@ -104,6 +109,28 @@ type RunStatus = Literal["ok", "no-law", "failed"]
 
 class ScilabReplyError(RuntimeError):
     """Every attempt of an LLM call of the baseline gave an unusable reply (D27)."""
+
+
+class PySRError(RuntimeError):
+    """PySR cannot be imported, or its fit raised, so a run cannot have its symbolic fit (D26).
+    Like a request to the LLM that fails, it fails the cell, which a rerun retries."""
+
+
+def check_pysr() -> None:
+    """Raise `PySRError` unless PySR can be imported.
+
+    Upstream's `fit` makes this check before it fits anything, and raises `ImportError`.
+    Importing `pysr` starts Julia, and installs it the first time, so what a broken set-up raises
+    here need not be an `ImportError`.
+    """
+    try:
+        from pysr import PySRRegressor  # noqa: F401
+    except Exception as e:
+        raise PySRError(
+            f"PySR cannot be imported ({type(e).__name__}: {e}). The baseline fits its laws "
+            "with it, and it needs Julia, which `pysr` installs when it is first imported (see "
+            '"The LLM-AutoSciLab baseline" in the README)'
+        ) from e
 
 
 # The oracle
@@ -229,6 +256,12 @@ class CommonValidationLearner(EquationLearner):
     `candidates` holds them in that order with their validation scores, and `sources` what each
     is. `fit` returns the best, the first on ties. The bootstrap confidence of upstream's `fit`,
     three more PySR fits whose result nothing reads after the final fit, is not computed.
+
+    A law that gives no finite R² on the validation rows is dropped, as upstream drops a fit
+    that is not valid, and a PySR fit whose model cannot predict those rows, or whose law cannot
+    be exported, gives no candidate. A PySR that cannot be imported, or whose fit raises, is
+    another matter: `fit` raises `PySRError`, where upstream raises for the first and goes on
+    without a symbolic candidate after the second.
     """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -252,6 +285,7 @@ class CommonValidationLearner(EquationLearner):
         self.skel_candidates, self.candidates, self.sources, self.fitter_r2 = [], [], [], []
         if len(store) < 5:  # as upstream
             return None
+        check_pysr()  # as upstream, before anything is fitted
         X, y = store.to_arrays()
         names = list(self._oracle.parameter_names)
         val = validation_rows(len(X))
@@ -334,7 +368,12 @@ class CommonValidationLearner(EquationLearner):
     ) -> FittedEquation | None:
         """The PySR fit of upstream's `fit`, on the given split: the `euler_e` column, the fit of
         log10(y) when the rates span three decades, the operators and exponent range drawn from
-        the hypothesis, 20 populations, and the constants snapped as upstream snaps them."""
+        the hypothesis, 20 populations, and the constants snapped as upstream snaps them.
+
+        Returns None, as upstream goes on without a symbolic candidate, when the fitted model
+        cannot predict the validation rows or its law cannot be exported: failures of the law
+        PySR found. A model that cannot be built or fitted raises `PySRError`: that is PySR
+        failing, and the run has had no symbolic fit."""
         import pandas as pd
         import sympy
 
@@ -367,9 +406,12 @@ class CommonValidationLearner(EquationLearner):
                     exponent_range=exponent_range,
                 )
                 m.fit(train_df, target)
+            except Exception as e:
+                raise PySRError(f"the PySR fit raised {type(e).__name__}: {e}") from e
+            try:
                 pred = np.asarray(m.predict(val_df), dtype=float)
             except Exception as e:
-                print(f"[CommonValidationLearner] PySR run {run + 1} failed: {e}")
+                print(f"[CommonValidationLearner] PySR run {run + 1} gave no predictions: {e}")
                 continue
             if log_space:
                 pred = np.power(10.0, np.clip(pred, -300, 300))
@@ -507,7 +549,11 @@ class ScilabClient(UpstreamClient):
     returns an empty string, which upstream's arbitration treats as no choice.
 
     Call IDs are `<call_prefix>/call<kk>/try<a>`: `kk` counts the calls of the run from 0.
-    `calls` lists every request made.
+    `calls` lists every request answered.
+
+    A request that fails raises `LLMError`, as `LLMClient.complete` does, and `failure` keeps
+    it: upstream's loop catches every exception around some of its calls, the arbitration among
+    them, and goes on with a fallback, so `run_budget` raises `failure` once the loop returns.
     """
 
     def __init__(
@@ -524,12 +570,13 @@ class ScilabClient(UpstreamClient):
         self.structured_output = structured_output
         self.calls: list[ScilabCall] = []
         self.n_calls = 0
+        self.failure: LLMError | None = None  # the first request that failed, if one did
 
     def complete(self, messages: list[dict], system: str, max_tokens: int | None = None) -> str:
         user, base = self._user(messages), self._next()
         for attempt in range(1, self.attempts + 1):
             call_id = f"{base}/try{attempt}"
-            reply = self.llm.complete(system, user, call_id=call_id)
+            reply = self._send(system, user, call_id)
             if reply.ok:
                 self.calls.append(ScilabCall(call_id, reply.request_id, "arbitrate", None))
                 return _strip(reply.text)
@@ -558,7 +605,7 @@ class ScilabClient(UpstreamClient):
         error = "no attempt was made"
         for attempt in range(1, self.attempts + 1):
             call_id = f"{base}/try{attempt}"
-            reply = self.llm.complete(json_system, user, schema=structured, call_id=call_id)
+            reply = self._send(json_system, user, call_id, structured)
             try:
                 if not reply.ok:
                     raise ValueError(_unusable(reply))
@@ -574,6 +621,16 @@ class ScilabClient(UpstreamClient):
         raise ScilabReplyError(
             f"{tool_name}: no usable reply in {self.attempts} attempts ({base}); the last: {error}"
         )
+
+    def _send(
+        self, system: str, user: str, call_id: str, schema: JSONSchema | None = None
+    ) -> Reply:
+        try:
+            return self.llm.complete(system, user, schema=schema, call_id=call_id)
+        except LLMError as e:
+            if self.failure is None:
+                self.failure = e
+            raise
 
     def _next(self) -> str:
         base = f"{self.call_prefix}/call{self.n_calls:02d}"
@@ -776,9 +833,15 @@ def run_budget(
     `call_prefix` starts the run's call IDs, `<call_prefix>/b<BB>/call<kk>/try<a>`. Upstream
     prints its progress; it goes to `trace`, or nowhere. NumPy's global generator, from which
     upstream's selector draws, is seeded for the run and restored after it. A proposal with no
-    usable reply fails the run, which then has no law (D27); `LLMError`, a request that failed,
-    is raised.
+    usable reply fails the run, which then has no law (D27).
+
+    Raises `LLMError` when a request fails, also at the arbitration, where upstream's loop
+    catches it and takes the candidate with the best R²; and `PySRError` when PySR cannot be
+    imported, before any observation or request is made, or when its fit raises (under the
+    common-validation selector: upstream's learner goes on without a symbolic candidate).
+    Either fails the cell, which a rerun retries.
     """
+    check_pysr()
     oracle = ScilabOracle(world, show_world=scilab.show_world)
     client = ScilabClient(
         llm,
@@ -806,6 +869,9 @@ def run_budget(
         status, error = "failed", str(e)
     finally:
         np.random.set_state(state)  # noqa: NPY002
+    if client.failure is not None:
+        # Upstream's loop caught the failure and went on without the reply
+        raise client.failure
     if status == "ok" and best is None:
         status = "no-law"
 
