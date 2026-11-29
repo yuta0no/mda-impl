@@ -3,8 +3,9 @@
 The LLM forecasts the rates at a cell's query conditions (`mda.run.query_set`, D11) from the
 observations alone, with no model, and is scored by nMSLE on them, at each budget B:
 
-- **ICL (+MDA design)**, `design="mda"`, replays an MDA arm's run logs (the hybrid arm's, in the
-  paper): at budget B it sees the first B observations of the cell's history.
+- **ICL (+MDA design)**, `design="mda"`, replays an MDA arm's run logs: at budget B it sees the
+  first B observations of the cell's history. The paper reuses "MDA's data" without naming an
+  arm; we replay the hybrid arm, its primary one, by default.
 - **ICL (+LLM design)**, `design="llm"`, starts from the passive data D0 and lets the LLM choose
   each further condition, one at a time, before observing it as `run_cell` does.
 
@@ -256,8 +257,10 @@ def parse_design(text: str) -> Condition:
         if not _is_finite_number(reply[name]):
             raise ICLReplyError(f"{name} is not a finite number: {reply[name]!r}")
     x = np.array([reply[name] for name in INPUT_NAMES], dtype=float)
+    # The value is shown as the reply gave it: at the prompt's 4 significant digits, T=368.04
+    # would read as its bound, 368
     outside = [
-        f"{name}={_num(v)} is outside [{_num(lo)}, {_num(hi)}]"
+        f"{name}={reply[name]!r} is outside [{_num(lo)}, {_num(hi)}]"
         for name, v, (lo, hi) in zip(INPUT_NAMES, x, BOUNDS, strict=True)
         if not lo <= v <= hi
     ]
@@ -267,7 +270,12 @@ def parse_design(text: str) -> Condition:
 
 
 def _is_finite_number(v: Any) -> bool:
-    return isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
+    if isinstance(v, bool) or not isinstance(v, int | float):
+        return False
+    try:
+        return math.isfinite(v)
+    except OverflowError:  # an integer of more than 308 digits, too large for a float
+        return False
 
 
 def _first_object(text: str, key: str) -> dict[str, Any]:
@@ -846,10 +854,10 @@ def icl_job(arm: ICLArm, source: Source | None, client: ClientFactory = make_cli
         differ = [f"{k} {theirs[k]!r} against {ours[k]!r}" for k in ours if theirs[k] != ours[k]]
         for key, mine in (("config", config), ("icl", icl)):
             other = manifest.get(key)
-            differ.append(
-                f"{key} differing in {_diff(other if isinstance(other, dict) else {}, mine)}"
-            )
-        return ", ".join(differ)
+            fields = _diff(other if isinstance(other, dict) else {}, mine)
+            if fields:
+                differ.append(f"{key} differing in {fields}")
+        return ", ".join(differ) or "only the arm hash differs"
 
     return GridJob(
         name=arm.name,
