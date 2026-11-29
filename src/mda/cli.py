@@ -2,14 +2,17 @@
 
     mda-impl run --arm fixed --worlds all --seeds 0,1,2 --jobs 24
     mda-impl icl --arm icl-mda --source runs/hybrid --batch --jobs 24
+    mda-impl scilab --arm scilab --jobs 16
     mda-impl report --runs runs --out reports
 
 `run` runs one arm over a grid of worlds × seeds with `mda.grid.run_grid`, and resumes where an
 earlier run with the same arm stopped. `icl` does the same for an ICL baseline with
-`mda.icl.run_icl_grid`. `report` aggregates the arms' logs and draws the figures with
+`mda.icl.run_icl_grid`, and `scilab` for the LLM-AutoSciLab baseline with
+`mda.scilab.run_scilab_grid`. `report` aggregates the arms' logs and draws the figures with
 `mda.analysis.report`. Paths are relative to the current directory, which is meant to be the
-repository root: arms are read from `configs/<arm>.json` (ICL arms from `configs/icl/<arm>.json`),
-logs go to `runs/<arm>/`, and LLM replies are cached in `cache/`. The API key is read from `.env`.
+repository root: arms are read from `configs/<arm>.json` (ICL arms from `configs/icl/<arm>.json`,
+the SciLab arm from `configs/scilab/<arm>.json`), logs go to `runs/<arm>/`, and LLM replies are
+cached in `cache/`. The API key is read from `.env`.
 
 The exit status is 0 when every cell is done, 1 when a cell failed (rerun to retry it), and 2 for
 a usage error, an out dir that holds another arm's results, or an arm whose proposer cannot be
@@ -30,6 +33,7 @@ from mda.llm import LLMError
 
 CONFIGS_DIR = Path("configs")
 ICL_CONFIGS_DIR = CONFIGS_DIR / "icl"
+SCILAB_CONFIGS_DIR = CONFIGS_DIR / "scilab"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -53,6 +57,7 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     _add_run(commands)
     _add_icl(commands)
+    _add_scilab(commands)
     _add_report(commands)
     return parser
 
@@ -136,8 +141,34 @@ def _add_icl(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") ->
     icl.set_defaults(run=_icl)
 
 
+def _add_scilab(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None:
+    scilab = commands.add_parser(
+        "scilab",
+        help="run the LLM-AutoSciLab baseline over worlds x seeds, resuming an earlier run",
+        description="Run the LLM-AutoSciLab baseline over worlds x seeds: per cell, one "
+        "independent run of its pipeline at each budget, each ending with a PySR fit, which "
+        "needs Julia (pysr installs it on first use). Cells whose log exists are skipped, so "
+        "rerunning the same command resumes the grid and retries the cells that failed.",
+    )
+    scilab.add_argument(
+        "--arm",
+        required=True,
+        help="a SciLab arm name, read from configs/scilab/<arm>.json, or the path of a SciLab "
+        "arm file (*.json)",
+    )
+    scilab.add_argument(
+        "--budgets",
+        type=_icl_budgets,
+        help="comma-separated budgets B, one run each, such as 5,10; this changes the arm, so "
+        "use another --out than a run with the arm file's budgets (default: the arm file's, "
+        "5,10,15,20,25)",
+    )
+    _grid_arguments(scilab)
+    scilab.set_defaults(run=_scilab)
+
+
 def _grid_arguments(parser: argparse.ArgumentParser) -> None:
-    """The options `run` and `icl` share: worlds, seeds, out dir, cache dir and jobs."""
+    """The options `run`, `icl` and `scilab` share: worlds, seeds, out dir, cache dir and jobs."""
     parser.add_argument(
         "--worlds",
         default="all",
@@ -205,6 +236,30 @@ def _icl(args: argparse.Namespace, command: list[str]) -> int:
     except LLMError as e:  # the batch step failed; a rerun collects a batch already submitted
         print(f"mda-impl icl: batch failed: {e}; rerun the same command to resume", file=sys.stderr)
         return 1
+    return _summarise(result)
+
+
+def _scilab(args: argparse.Namespace, command: list[str]) -> int:
+    # Imported here: the baseline brings in scikit-learn, pandas and sympy, which the other
+    # commands do not need
+    from mda.scilab import ScilabArm, run_scilab_grid
+
+    path = Path(args.arm) if args.arm.endswith(".json") else SCILAB_CONFIGS_DIR / f"{args.arm}.json"
+    if not path.is_file():
+        raise ValueError(f"no SciLab arm file {path}")
+    arm = ScilabArm.load(path)
+    if args.budgets is not None:
+        arm = replace(arm, scilab=replace(arm.scilab, budgets=args.budgets))
+    result = run_scilab_grid(
+        arm,
+        select_worlds(args.worlds),
+        args.seeds,
+        out_dir=args.out if args.out is not None else Path("runs") / arm.name,
+        cache_dir=args.cache_dir,
+        jobs=args.jobs,
+        command=command,
+        progress=lambda line: print(line, file=sys.stderr, flush=True),
+    )
     return _summarise(result)
 
 

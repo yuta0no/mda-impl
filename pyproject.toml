@@ -13,8 +13,14 @@ dependencies = [
     "jaxtyping>=0.3.7",
     "matplotlib>=3.11.2",
     "numpy>=2.2.6",
+    "pandas>=3.1.1",
+    "pydantic>=2.14.3",
+    "pysr>=2.7.3",
     "python-dotenv>=1.2.1",
+    "rich>=15.0.0",
+    "scikit-learn>=1.9.1",
     "scipy>=1.18.1",
+    "sympy>=1.14.0",
 ]
 
 [project.scripts]
@@ -61,5 +67,5 @@ ignore = [
 [tool.pytest.ini_options]
 addopts = "--jaxtyping-packages=mda,beartype.beartype"
 filterwarnings = [
-    'ignore:Function mda\._vendor:beartype.roar.BeartypeDecorHintPep585DeprecationWarning',
+    'ignore:(Function|Method) mda\._vendor:beartype.roar.BeartypeDecorHintPep585DeprecationWarning',
 ]

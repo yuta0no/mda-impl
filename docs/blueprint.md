@@ -7,17 +7,19 @@ This blueprint lists what remains to reproduce the Model Discovery Agent (MDA) e
 - the primary MDA arm (hybrid seed library + LLM, BIC weights, CMA-ES design);
 - the fixed-library, random-design, fixed-scale-BIC and SMC controls;
 - both ICL baselines;
+- the LLM-AutoSciLab baseline, rerun at $B \in \{5, 10, 15, 20, 25\}$ (Fig. 2a);
 - pass rates and nMSLE curves that can be compared with the paper.
 
 **Out of scope:**
 
 - GlucoseBench, NeuronBench and BoxingGym;
-- particle filters and synthetic likelihoods, which only latent dynamics need;
-- rerunning LLM-AutoSciLab ([api-cost-estimation.md](./api-cost-estimation.md) explains why).
+- particle filters and synthetic likelihoods, which only latent dynamics need.
+
+LLM-AutoSciLab was out of scope until `feat/scilab` (§12): Fig. 2a needs its curve and its cohort, which the paper's reported numbers cannot give ([api-cost-estimation.md](./api-cost-estimation.md)).
 
 ## Current state
 
-This is `main` with `feat/fit`, `feat/library`, `feat/posterior`, `feat/design`, `feat/llm-client` and `feat/agent` merged.
+This is `main` with branches 1 to 10 of the plan merged, the last two being `feat/analysis` (#16) and `feat/icl` (#17), and with `feat/scilab` (12). `feat/smc` (11) and `exp/chembench` (13) remain.
 
 | Module | Contents | Merged in |
 | --- | --- | --- |
@@ -50,6 +52,12 @@ This is `main` with `feat/fit`, `feat/library`, `feat/posterior`, `feat/design`,
 | `configs/` | Arm files: `fixed.json`, the fixed-library arm, and `hybrid.json`, the hybrid arm, each with its random-design twin, `fixed-random.json` and `hybrid-random.json` | `feat/runner` |
 | `prompts/chem_propose.txt` | The proposer prompt, verbatim from App. G.1 | — |
 | `prompts/icl_forecast.txt`, `prompts/icl_design.txt` | The ICL forecaster, verbatim from App. G.2, and our ICL design prompt; `prompts/README.md` says which words are whose | `feat/icl` |
+| `mda.scilab` | The LLM-AutoSciLab baseline: `run_scilab_cell`, `run_budget`, `ScilabLog` (schema `scilab/1`), `ScilabArm`, `run_scilab_grid`; `ScilabOracle`, `ScilabClient`, `ScilabLoop` and `CommonValidationLearner`, which run upstream's loop as the paper did; `predict_law` and `evaluate_law` | `feat/scilab` |
+| `mda._vendor.autoscilab` | Upstream's pipeline beside its oracle: `loop/`, `equation_learner/`, `al/`, `data/` and `llm/`, with three seams (the directory's README) | `feat/scilab` |
+| `mda.config` | `ScilabConfig` and `SCILAB_DEFAULTS`, the baseline's own settings | `feat/scilab` |
+| `mda.cli` | `mda-impl scilab` | `feat/scilab` |
+| `mda.analysis` | Fig. 2a's SciLab curve and cohort, the passes of a log that records them, and the hybrid/SciLab ratio at $B = 20$ and 25 | `feat/scilab` |
+| `configs/scilab/` | The baseline's arm file, `scilab.json` | `feat/scilab` |
 | CI | pre-commit, ty, and pytest on Python 3.12 and 3.13 | `dev/ci` (#2), `dev/ty` (#3) |
 | Tooling | ty as a pre-commit hook, and the Development section of the README | `dev/ty-precommit` (#5) |
 
@@ -67,11 +75,16 @@ src/mda/
   run.py        feat/agent        run_cell: Alg. 1 for one (world, seed), with a JSON run log (done)
   grid.py       feat/runner       run_grid: one arm over worlds × seeds, in parallel, resumable, with a manifest (done)
   cli.py        feat/runner       the mda-impl command: run (done)
-                feat/analysis     mda-impl report
+                feat/analysis     mda-impl report (done)
+                feat/icl          mda-impl icl (done)
+                feat/scilab       mda-impl scilab (done)
   smc.py        feat/smc          tempered-SMC evidence (control arm)
-  icl.py        feat/icl          ICL (+MDA design) and ICL (+LLM design)
-  analysis.py   feat/analysis     aggregation, world bootstrap, figures and tables
-configs/        arm files: fixed.json, hybrid.json and their random-design twins (feat/runner, done); icl/ (feat/icl); the other arms' (feat/smc, exp/chembench)
+  icl.py        feat/icl          ICL (+MDA design) and ICL (+LLM design) (done)
+  scilab.py     feat/scilab       LLM-AutoSciLab baseline: the vendored upstream loop, the paper's corrections, its log and grid job (done)
+  _vendor/      feat/chembench    upstream LLM-AutoSciLab: the ChemBench oracle (done)
+                feat/scilab       upstream LLM-AutoSciLab: its discovery loop, equation learner, selector and prompts (done)
+  analysis.py   feat/analysis     aggregation, world bootstrap, figures and tables (done)
+configs/        arm files: fixed.json, hybrid.json and their random-design twins (feat/runner, done); icl/ (feat/icl, done); scilab/ (feat/scilab, done); the other arms' (feat/smc, exp/chembench)
 runs/, cache/   generated run logs and LLM replies; git-ignored
 ```
 
@@ -103,22 +116,25 @@ flowchart TD
     agent --> runner["feat/runner (done)"]
     agent --> proposer["feat/proposer (done)"]
     llmc --> proposer
-    runner --> analysis["feat/analysis"]
-    runner --> icl["feat/icl"]
+    runner --> analysis["feat/analysis (done)"]
+    runner --> icl["feat/icl (done)"]
     llmc --> icl
+    icl --> scilab["feat/scilab (done)"]
+    analysis --> scilab
     posterior --> smc["feat/smc"]
     design --> smc
     proposer --> exp["exp/chembench"]
     analysis --> exp
     icl --> exp
     smc --> exp
+    scilab --> exp
 ```
 
 There are three tracks, which can proceed in parallel:
 
 - **Numerics:** `feat/fit`, `feat/library`, `feat/posterior`, `feat/design`, `feat/agent` and `feat/runner` (done).
 - **LLM:** `feat/llm-client` and `feat/proposer` (done). `feat/runner` gives the hybrid arm its registry entry and `configs/hybrid.json`. The M2 pilot remains, then the 171-cell run.
-- **Evaluation:** `feat/analysis`, `feat/icl` and `feat/smc` build on the run-log schema from `feat/agent`, which is fixed: `mda.run.RunLog`, schema 1.
+- **Evaluation:** `feat/analysis`, `feat/icl` and `feat/scilab` (done), then `feat/smc`. `feat/analysis`, `feat/icl` and `feat/smc` build on the run-log schema from `feat/agent`, which is fixed: `mda.run.RunLog`, schema 1. `feat/scilab` builds on the grid job of `feat/icl` and on the Fig. 2a code of `feat/analysis`. The baselines' pilots remain (§10, §12), then their 171-cell runs.
 
 | # | Branch | Scope | Depends on | Milestone |
 | --- | --- | --- | --- | --- |
@@ -130,10 +146,11 @@ There are three tracks, which can proceed in parallel:
 | 6 | `feat/runner` (done) | Grid runner, CLI, arm configs | 5 | M1 |
 | 7 | `feat/llm-client` (done) | LLM clients, reply cache, cost accounting | main | M2 |
 | 8 | `feat/proposer` (done) | LLM proposer and the hybrid arm's client | 5, 7 | M2 |
-| 9 | `feat/analysis` | Aggregation, bootstrap, figures | 6 | M3 |
-| 10 | `feat/icl` | ICL baselines | 6, 7 | M3 |
+| 9 | `feat/analysis` (done) | Aggregation, bootstrap, figures | 6 | M3 |
+| 10 | `feat/icl` (done) | ICL baselines | 6, 7 | M3 |
 | 11 | `feat/smc` | Tempered-SMC control | 3, 4 | M3 |
-| 12 | `exp/chembench` | Frozen configs, full runs, results write-up | 8, 9, 10, 11 | M4 |
+| 12 | `feat/scilab` (done) | LLM-AutoSciLab baseline, with the paper's common-validation selector | 7, 9, 10 | M3 |
+| 13 | `exp/chembench` | Frozen configs, full runs, results write-up | 8, 9, 10, 11, 12 | M4 |
 
 ### 1. `feat/fit` (done)
 
@@ -393,7 +410,7 @@ There are three tracks, which can proceed in parallel:
   - A later review made 115 more edits to `propose.py`. The tests failed for 97. Of the other 18, three change nothing observable: replacing every `N` of the request line, which has one; deciding a failed fit by `fit.ok`, which `Pool.refit` keeps in step with a non-finite `fit_err`; and dropping the finite check in `correlated_input`, since a NaN never ranks first. The other 15 showed what the tests did not look at: the loader's layout checks (4 edits), the digits of the residuals (3), a prompt longer than 5 observations and 13 forms (an unstable sort, which keeps the pool's order on 4 forms and often not on 9 or more; the experiments cut to 20; the forms cut to 12; a form's input taken from the first 5 observations), more weights than forms, the advice given only to a best form holding more than half of the weight, a pool form with a failed fit left out of the dedupe, and a call for 0 laws that does not count in `n_calls`. The tests of the template's layout and of the full-size prompt above, and one case each in the tests of the advice, the dedupe, the weights and $N = 0$, were added for these, and each of the 15 now fails at least one. So do 8 edits to the config check and 15 to `tools/llm_check.py`.
 - **Done when** milestone M2 is reached. The branch's part is done: a hybrid cell runs end to end on `FakeLLM` and replays from the cache. The arm config came with `feat/runner` (§6); the pilot remains (above).
 
-### 9. `feat/analysis`
+### 9. `feat/analysis` (done)
 
 - **Scope.** As built:
   - `mda/analysis.py`, the numbers:
@@ -408,7 +425,7 @@ There are three tracks, which can proceed in parallel:
   - `mda-impl report` in `mda/cli.py`, a subparser added next to `run`: `--runs runs --out reports --worlds all --seeds 0,1,2`, the arms of each figure (`--fig2a hybrid,icl-mda,icl-llm`, `--fig6 hybrid,fixed`, `--fig7 LABEL=CMA,RANDOM`, repeated, default `BIC (fitted τ)=hybrid,hybrid-random`, `SMC=smc,smc-random` and `BIC, fixed library=fixed,fixed-random`), the budgets (`--fig2a-budgets 5,10,15,20,25`, `--control-budgets 3-15`, `--storyboard hybrid/c10/0`, `--storyboard-budgets 3-15`, `--budget 15`), the bootstrap (`--n-boot 5000`, `--level 0.95`, `--boot-seed 0`), `--ratio log-ratio|curve-ratio` and `--format png`. An arm is an out-dir name under `--runs` or a path. A log that cannot be read exits with 2. `reports/` is git-ignored.
   - `mda.arrays` gains `CellScores`, `CellPasses`, `Curve` and `Resamples`.
 - **Settings.** The report's settings (replicates, interval level, bootstrap seed, budgets, arms) are named defaults in `mda/analysis.py`, citing spec §7, §8 and D19–D24, and function arguments and CLI options; they are not `MDAConfig` fields. They change no run, and a new `MDAConfig` field would change `to_dict()` and so every arm's hash, after which the existing out dirs refuse to resume (§6).
-- **Arm names.** `icl-mda` and `icl-llm` are the names of the ICL arm files (`configs/icl/`, §10), whose default out dirs are `runs/icl-mda` and `runs/icl-llm`. `smc` and `smc-random` (`feat/smc`, as planned in §11) are still the defaults' guesses at out-dir names; another name is passed with `--fig2a` or `--fig7`.
+- **Arm names.** `icl-mda` and `icl-llm` are the names of the ICL arm files (`configs/icl/`, §10), whose default out dirs are `runs/icl-mda` and `runs/icl-llm`; `scilab` is the SciLab arm file's (`configs/scilab/`, §12), the second of Fig. 2a's four defaults since `feat/scilab`. `smc` and `smc-random` (`feat/smc`, as planned in §11) are still the defaults' guesses at out-dir names; another name is passed with `--fig2a` or `--fig7`.
 - **Dependencies.** `matplotlib`, added with `uv add`. pycma imports `matplotlib.pyplot` when matplotlib is installed (`cma/s.py`), so since this branch every process that imports `mda.design`, a grid worker included, also imports pyplot: about 0.3 s once per process, against 8 to 25 s per cell. The backend resolves to Agg on a headless machine. `import mda` alone still imports nothing.
 - **Tests.** `tests/test_analysis.py`, 59 tests in about 18 s, covers the three cases planned for this branch, then the rest:
   - Aggregation on toy logs against hand computation: the seed mean within world then the geometric mean over worlds, the geometric mean over cells, pass rates with unequal seeds, the pass difference, and both paired-ratio estimators, which differ on the toy data.
@@ -430,7 +447,7 @@ There are three tracks, which can proceed in parallel:
   - Two runs of the report give the same numbers to the last digit. The figures were drawn from these logs, and the storyboard from a hybrid cell of `c10_mm_competitive_arrhenius` on a `FakeLLM` that proposes the true law at $B = 9$, and looked at.
 
 
-### 10. `feat/icl`
+### 10. `feat/icl` (done)
 
 - **Scope.** As built:
   - `mda/icl.py`, the two baselines (spec §8, D16). The LLM forecasts the rates at a cell's 60 query conditions (`query_set`, D11, shared with every arm) from the observations alone, and is scored by nMSLE on them.
@@ -479,7 +496,62 @@ There are three tracks, which can proceed in parallel:
   - The ESS stays at or above $\eta N$ after each rung.
   - Particles never leave the bounds.
 
-### 12. `exp/chembench`
+### 12. `feat/scilab` (done)
+
+Fig. 2a has a fourth curve, "SciLab: common validation", and restricts every method to the cells where that baseline can be evaluated at every budget (spec §7). The paper ran "the complete SciLab pipeline" with a few changes (App. B.3), so this branch runs upstream's code, not a rewrite of it.
+
+- **Scope.** As built:
+  - **Vendored code.** `src/mda/_vendor/autoscilab/` gains the modules upstream's ChemBench pipeline uses, from the commit the oracle already comes from: `loop/discovery.py`, `equation_learner/learner.py`, `al/selector.py` and `al/gp_model.py`, `data/store.py`, and `llm/agent.py`, `memory.py`, `prompts.py` and `client.py`, about 8,200 lines. `diff -ru` against upstream shows the relative imports and three seams, each marked `mda-impl:` and listed in the directory's README: `together` and `get_oracle` are imported where they are used, so neither the `together` package nor upstream's other oracles are needed, and `DiscoveryLoop.__init__` accepts an LLM client. Upstream's own client (OpenAI or Together) is never built. Everything else we change is in `mda/scilab.py`.
+  - **`mda/scilab.py`**, ours:
+    - `run_budget(world, seed, budget, llm, *, call_prefix, config, scilab, trace)`: one run of upstream's `DiscoveryLoop`, to exactly `budget` observations of its own. `discovery_config` holds its settings (D25): those of upstream's ChemBench budget runner (batches of 5, each after one LLM proposal; no domain tags; the universal grammar; no ensemble, no consultant, no early stop; an 800-iteration final PySR fit), the benchmark setting of every arm (medium difficulty, 1% noise, `v0`), and the paper's changes: its goal, which names no mechanism, and no symbolic fit before the final one.
+    - `ScilabOracle`, the benchmark's oracle as the loop sees it. Its `evaluate_law` scores nothing: upstream's loop asks for the ground-truth RMSLE of its final candidates and submits the one closest to the truth, which the paper disables. With `show_world` off, its `domain` is `chembench`, so the `DOMAIN:` line of every prompt does not name the mechanism (D28).
+    - `CommonValidationLearner`, the paper's selector rebuilt from its description, as a subclass of upstream's `EquationLearner` (D26). One split per run (`validation_rows`: upstream's draw, with $\max(2, \lfloor 0.2B \rfloor)$ validation rows); each of the LLM's skeletons, the power-law prefit and the PySR fit on the training rows, with upstream's own fitting code and PySR settings; then every candidate scored on the validation rows as an executable law (`predict_law`, which runs a law as the benchmark's `evaluate_law` does). The median of the training rates is always a candidate. `ScilabLoop`, a subclass of `DiscoveryLoop`, hands the whole pool to upstream's arbitration, fits memory-derived candidates on the same split, and writes no result files. `selector="original"` leaves upstream's learner in place.
+    - `ScilabClient`, upstream's client interface (`complete`, `complete_json`) over `mda.llm.LLMClient`, so the baseline has the other arms' model, reply cache, transcripts and cost accounting. The prompts are upstream's, word for word, the schema appended to the system prompt included; the proposal is also requested as structured output (`PROPOSAL_SCHEMA`, D15). A reply that is incomplete or not valid for upstream's reply model is asked for again under a new call ID, up to `attempts` = 3 (D27). Call IDs are `<arm>/<world>/s<seed>/b<BB>/call<kk>/try<a>` (D17).
+    - `run_scilab_cell(world, seed, llm, *, call_prefix, config, scilab, trace) -> ScilabLog`: the run of each budget, then `evaluate_law`, which scores the run's law as `mda.run` scores an MDA predictor: RMSLE and pass on the test grid, nMSLE on the cell's query set (D11), against the noiseless truth. A run without a law, or whose law gives no real, finite rate somewhere on a set, scores infinite there and does not pass.
+    - Replicates (D29). The seed is part of every call ID, and seeds NumPy's global generator for the run, from which upstream's selector draws; the generator is restored afterwards. Upstream draws a run's first batch from a generator of its own with a fixed seed, so the first five conditions of a world are the same in every replicate.
+    - A failed run. A proposal with no usable reply after its attempts raises in upstream's loop. Here it ends the run of that budget, which is recorded as `failed` with the error, no law and infinite scores; the cell's other budgets run.
+    - A failed cell. `LLMError`, a request that failed, is raised, and fails the cell as for every arm, so that a rerun retries it. That holds at the arbitration too, where upstream's loop catches every exception and takes the candidate with the best $R^2$: `ScilabClient` keeps the failure, and `run_budget` raises it when the loop returns. `PySRError` fails the cell likewise. PySR is imported before a run makes any observation or request (`check_pysr`), and a fit that raises is raised, where upstream goes on without a symbolic candidate. A PySR law that cannot be predicted with or exported is a failure of the law, and is no candidate, as in upstream.
+    - `ScilabLog`, schema `"scilab/1"`, which `RunLog.from_json` refuses: `world`, `seed`, `config`, `scilab`, the `queries`, and `steps`, one `BudgetRecord` per budget: `budget`, `status` (`ok`, `no-law` or `failed`), `error`, the run's observations `x` and `y`, its `iterations` (hypothesis, alternatives, the input a warm sweep varied, phase, acquisition), the `candidates` of the final selection (source, form, law, validation $R^2$ and RMSLE, the $R^2$ its fitter reported, `chosen`), the `law` submitted and its `form`, the `llm_calls`, `seconds`, and `eval` with `rmsle`, `nmsle` and `passed`. This is the contract of §9 with `eval.passed` added. Unlike the other arms' logs, it is not reproducible to the byte: it records wall time, and PySR is not deterministic.
+    - `ScilabArm(name, config, scilab, description)`, read from `configs/scilab/<name>.json`, `{"description", "config": {...}, "scilab": {...}}`; its hash covers both configs. `run_scilab_grid(arm, worlds, seeds, *, out_dir, cache_dir, jobs, command, progress, client)` is a `GridJob` (§10), so the arm has what the others have: cells in parallel, each owning its call IDs; atomic log writes; resume; the manifest, with `baseline: "scilab"` and each cell's LLM totals; the pre-run check of the client; the out-dir lock; refusal of an out dir of another arm. Next to each log, `s<seed>.trace.txt` holds what upstream's loop printed.
+  - **Settings.** `ScilabConfig` in `mda/config.py`, beside `ICLConfig`: `budgets` (5, 10, 15, 20, 25), `batch_size` (5), `pysr_iterations` (800), `selector` (`"common-validation"`), `attempts` (3) and `show_world` (false). An arm also holds an `MDAConfig`, of which the baseline uses `n_query`, the `llm_*` fields and `structured_output`.
+  - **CLI.** `mda-impl scilab --arm <name or path> [--budgets 5,10,...]`, with `--worlds`, `--seeds`, `--out`, `--cache-dir` and `--jobs` as for `run`. It imports `mda.scilab` when called, so the other commands do not load scikit-learn, pandas and sympy.
+  - **Analysis.** `scilab` is the second of Fig. 2a's default arms, drawn as "SciLab: common validation". `load_arm` reads the passes of a log whose every step has `eval.passed`, so the report gives the baseline's pass rates next to the paper's 15.8%; such an arm is of kind "scored laws", and has no storyboard. The cohort is D23's as before, and the report says whether the SciLab arm is among the arms that define it. Under Fig. 2a the report adds the paired hybrid/SciLab nMSLE ratio at $B = 20$ and 25 (D19), next to the paper's 0.00624 and 0.00351. The fourth line is yellow, the palette's fourth hue: no four hues of the palette pass its validator on all pairs, so the four pass on adjacent pairs in the legend's order, and differ in line style and marker.
+- **Deviations and choices to confirm.** Spec D25 to D29. In short:
+  - The paper's selector code is not published, so `CommonValidationLearner` is our reading of a commented-out paragraph (D26). The reading that every fitted skeleton is a candidate rests on the paper's count of scored laws.
+  - The prompts hide the world's ID, which upstream shows and the paper does not mention (D28).
+  - The baseline is scored by `mda.metrics`, as every arm is. A law that predicts a rate at or below $-1$ anywhere on a set is therefore not evaluable there, where upstream's scorer takes absolute values (README, "MDA vs ChemBench"). PySR writes such laws at small budgets, so our cohort may be smaller than the paper's 115 cells for this reason alone.
+  - The bootstrap confidence of upstream's fit is skipped under the common-validation selector: nothing reads it after the final fit, and it costs three more PySR fits.
+  - A PySR fit that raises fails the cell, and so does a request that fails at the arbitration. Upstream goes on in both cases, with no symbolic candidate or with the best validation $R^2$, and the run would be recorded as complete without the fit or the call the paper's runs had. A cell that fails is retried by a rerun.
+  - PySR's exponent range is drawn from the training rows, where upstream draws it from every row (D26).
+  - `selector="original"` is upstream's learner at this commit, not the paper's "original selector" runs: at $B = 5$ it yields no law, where the paper reports 9 passes.
+- **Dependencies.** `pysr`, `scikit-learn`, `pandas`, `sympy`, `rich` and `pydantic`, added with `uv add`. `pysr` needs Julia and downloads it when first imported: about 3 minutes and 1.5 GB (README). No test and no other command imports it.
+- **Tests.** `tests/test_scilab.py`, 85 tests in about 45 s, most of it the SciPy fits of the skeletons at $B = 5$; four tests in `tests/test_analysis.py` and two in `tests/test_config.py`. The whole suite, with `main` merged into this branch, is 1,078 tests. The LLM is a `FakeLLM` and PySR a fake regressor, put in `sys.modules` in the tests' process and in the grid's workers, which records how it was built and what it was fitted on:
+  - Settings: the defaults against the spec, validation, the round trip; `discovery_config` field by field, with each `ScilabConfig` and `MDAConfig` value reaching it.
+  - The oracle: the benchmark's observations, no ground truth (the benchmark's own scorer would answer the same call), the world hidden unless shown.
+  - Laws: `predict_law` on a law that raises, divides by zero or turns complex at one condition, and on text that is not a law; `evaluate_law` against `mda.metrics` on the test grid and the query set.
+  - The split: 2, 2, 3, 4 and 5 validation rows, the rows upstream's generator draws.
+  - The selector, on 10 hand-built observations of a saturating law: upstream's learner returns the power law that fits its eight training rows exactly, the defect the paper describes; ours scores every candidate on the same two rows, as the law executed, and returns the saturating skeleton. Also: PySR's settings, the variable filter, for PySR and for the prefit, the exponent range drawn from the training rows, the fit of $\log_{10} y$ when the rates span three decades, skeletons from 5 observations, and the constant when nothing else can be scored.
+  - What the selector drops and what it raises: a PySR law with no value on the validation rows is no candidate, where it would otherwise be the best of its pool; a PySR law that cannot be predicted with or exported is passed over; a PySR that cannot be fitted or imported raises `PySRError`, the second before anything is fitted. The memory-derived candidates, put into the loop's memory by hand, are fitted on the training rows and scored on the validation rows.
+  - The client: upstream's system prompt and schema text, the structured-output schema with the fields of upstream's reply model, each unusable kind retried under a new call ID, the attempts running out at 1, 2 and 4, replies read as upstream reads them (a code fence, bounds as objects), the free-text call.
+  - A cell at budgets 5, 10 and 15: exactly $B$ observations, the benchmark's own, in batches of five; the warm sweeps and phases of the paper's account; one proposal per batch and at most one arbitration, with their call IDs; prompts that are upstream's, with the paper's goal and without the world's ID; the law chosen on the validation rows and scored like an MDA step; no choice by ground truth in the trace.
+  - Budgets 20 and 25, one cell: the warm sweeps of the first three and four batches, then the validation phase; four and five proposals; one 800-iteration fit on 16 and 20 training rows, and none at 20 observations.
+  - Reproducibility, the seed's effect from the second batch on, and the global generator left as it was; a failed proposal failing its budget alone; a recovered one; `LLMError` raised, at a proposal and at the arbitration; `PySRError` raised, before any request when PySR cannot be imported; the log's round trip and strict JSON; upstream's selector, with no law at $B = 5$.
+  - The arm file and its errors, the hash, the grid on two worker processes (logs, traces, transcripts, cache entries, the manifest and its totals), resume, a replay into another out dir by a client that cannot send, the refusal of another arm's out dir, and a cell run again appending to its trace.
+  - The CLI: its defaults, `--budgets`, `--out`, `--jobs`, its errors, and no credentials.
+  - The report on the grid's out dir and on toy logs: the passes, the kind, the cohort with a cell that is not finite and one that stopped early, the curve, the pass rates over all cells, the contrast at both budgets with the report's bootstrap and ratio method, and no storyboard from a SciLab log.
+  - One test runs the real PySR, when `MDA_TEST_PYSR` is set.
+  - These were checked by breaking `scilab.py` and the baseline's part of `analysis.py` and `cli.py` on purpose, one edit at a time, 91 edits, each run on a copy of the code: the split (its size, its floor of two rows, its seed), each fit on every row or on the validation rows, no rescoring, the worst candidate, the constant dropped, as a mean or from every row, the skeleton gate at 10 rows, PySR's settings and filter, the oracle scoring laws, showing or always hiding the world, without noise, easy or with the per-world grammar, each field of `discovery_config`, the client's attempts, call IDs, schema switch, parsing and counter, the run's seeding and its restore, a failed proposal raised, call IDs without the budget, each setting not reaching the run, the pool cut to the best, the evaluation on the wrong set, complex values kept, a failing condition scored 0, the cell's query set and seed, the arm's hash, the job's log checks, the trace and the transcript, the log's schema check, the report's passes, kinds, schema mixing, storyboard guard, contrast (budgets, direction, cohort, ratio method, bootstrap), cohort line and defaults, and the CLI's budgets, out dir and arm directory. The first version of the tests failed for 81. The 9 that survived: the current hypothesis not fitted as a skeleton; the constant taken from every row (the two medians coincided on the test's data); `attempts` and `structured_output` not reaching a run; upstream's loop saving its own results under the current directory; a cell's query set drawn for seed 0 or without `n_query`; the cell's seed not passed to its runs; and the contrast's bootstrap settings (with two worlds the interval is the same at 90% and 95%). One edit had not applied. A test was added for each, and all 91 now fail one. A review of the finished branch then made 6 more edits, of which 5 survived: the exponent range drawn from every row, a candidate without a validation score kept, the prefit not filtered, the memory-derived candidates fitted as upstream fits them, and a cell's trace overwritten. Each has a test now, and so has each of that review's two fixes: a PySR that could not be imported or fitted, after which the run went on and was recorded as complete without a symbolic candidate; and a request that failed at the arbitration, which upstream's loop caught, so that the run kept the best validation $R^2$ and its log no trace of the call. Budgets 20 and 25, which no test ran, have one too. 9 edits that undo the fixes part by part, raise where a law is passed over, or change the run at those budgets each fail one.
+- **Measured.** No API call was made on this branch.
+  - Prompt sizes, from the vendored loop on a stub client: the system prompt with its schema is 6,375 characters, and the user prompt 4,900 before any data and 8,400 with 20 observations.
+  - One 800-iteration PySR fit takes about a minute of wall time and two of CPU on the development machine, for 3, 8 or 20 training rows. Julia took 3 minutes to install.
+  - One cell of `c10_mm_competitive_arrhenius` with the real PySR and a scripted LLM that names the world's law among three hypotheses: 355 s for the five runs (64 to 79 s each), 15 proposals and 2 arbitrations. The law's skeleton is chosen and passes from $B = 10$ on. At $B = 5$ no candidate has a positive validation $R^2$, the PySR law is submitted, and it predicts a rate below $-1$ on the test grid: an infinite score, the first deviation above.
+  - Three cells on three worker processes, each with its own Julia, ran without interference.
+  - The real PySR, at 3 iterations, does not raise on the degenerate training sets a run could give it: three rows, rates that are all zero or all equal, one rate of zero, and $\log_{10}$ rates. That is why a fit that raises is treated as PySR failing, and fails the cell.
+- **Remaining.**
+  - A pilot with the API: a few cells, to measure tokens, cost, how often replies are unusable and how many laws cannot be evaluated, and to update [api-cost-estimation.md](./api-cost-estimation.md). It is also the first test of `PROPOSAL_SCHEMA` against the API's structured-output rules.
+  - The 171 cells, then the report with the hybrid and ICL arms.
+
+### 13. `exp/chembench`
 
 - **Scope.** This branch holds no library code. It records:
   - the frozen configs for every arm;
@@ -494,7 +566,7 @@ There are three tracks, which can proceed in parallel:
 | --- | --- | --- |
 | M1: MDA without an LLM (reached) | The fixed-library arm runs on all 171 cells with no API cost | Every canonical-world cell passes at $B = 15$ (Fig. 6). Reached: 27 of 27, and 53 of the 171 cells (§6) |
 | M2: Hybrid MDA | The pilot's cost is measured, then all 171 cells run | Pass rate near 74.9% at $B = 20$ and 78.4% at $B = 25$. The pool trajectory looks like Fig. 2b: expansions are rare and the cap drops to 6 once the fit is adequate |
-| M3: Baselines and controls | The random-design, fixed-scale-BIC, SMC and ICL arms run | Hybrid minus fixed pass rate at $B = 15$ is about +33 points. The CMA-ES/random nMSE ratio is below 1 under both backends. ICL is worse than MDA |
+| M3: Baselines and controls | The random-design, fixed-scale-BIC, SMC, ICL and LLM-AutoSciLab arms run | Hybrid minus fixed pass rate at $B = 15$ is about +33 points. The CMA-ES/random nMSE ratio is below 1 under both backends. ICL and LLM-AutoSciLab are worse than MDA; the baseline passes about 16% of the cells at $B = 20$ and 25 |
 | M4: Write-up | `docs/results-chembench.md` is merged | Every number in spec §8 is reproduced, or the difference is explained |
 
 The paper's numbers come from GPT-5.6-Luna, and ours from Claude Haiku 5.5, so matching the trends and orders of magnitude is the realistic target. Matching to the last digit is not.
@@ -503,15 +575,15 @@ The paper's numbers come from GPT-5.6-Luna, and ours from Claude Haiku 5.5, so m
 
 - **Branches.** `feat/<name>` for library code, `dev/<name>` for tooling and docs, `exp/<name>` for experiment runs and results. Each branch is cut from `main` after its dependencies merge, and becomes one PR into `main` with CI green (pre-commit, ty, pytest).
 - **Commits.** Messages start with `add:`, `update:`, `fix:` or `rm:`, as in the existing history.
-- **Hyperparameters.** Every hyperparameter lives in `MDAConfig` (the ICL baselines' own, in `ICLConfig`, §10), never inline, with a comment citing the paper location or a D-number from the spec. Functions take the values as arguments, and read their keyword defaults from `mda.config.DEFAULTS`. A new field also goes into `tests/test_config.py`, which checks every default against the spec. When a default changes, update the spec in the same PR.
-- **Tests.** Tests never call the Claude API; use `FakeLLM` or a fake `Proposer`. Array-typed functions use the jaxtyping aliases in `mda.arrays`, so pytest checks shapes at run time.
-- **Dependencies.** Add them with `uv add`, in the branch that first needs them: `scipy` (`feat/fit`, added), `cma` (`feat/design`, added), `matplotlib` (`feat/analysis`).
-- **Vendored code.** `src/mda/_vendor` stays identical to upstream.
+- **Hyperparameters.** Every hyperparameter lives in `MDAConfig` (the ICL baselines' own, in `ICLConfig`, §10; the SciLab baseline's, in `ScilabConfig`, §12), never inline, with a comment citing the paper location or a D-number from the spec. Functions take the values as arguments, and read their keyword defaults from `mda.config.DEFAULTS`. A new field also goes into `tests/test_config.py`, which checks every default against the spec. When a default changes, update the spec in the same PR.
+- **Tests.** Tests never call the Claude API, and need no Julia; use `FakeLLM` or a fake `Proposer`, and the fake PySR regressor of `tests/test_scilab.py`. Array-typed functions use the jaxtyping aliases in `mda.arrays`, so pytest checks shapes at run time.
+- **Dependencies.** Add them with `uv add`, in the branch that first needs them: `scipy` (`feat/fit`, added), `cma` (`feat/design`, added), `matplotlib` (`feat/analysis`, added); `pysr`, `scikit-learn`, `pandas`, `sympy`, `rich` and `pydantic` (`feat/scilab`, added).
+- **Vendored code.** `src/mda/_vendor` stays identical to upstream but for the changes its README lists: relative imports and, since `feat/scilab`, three seams. What we change in the baseline's behaviour lives in `mda/scilab.py`, as subclasses.
 
 ## Cost and compute
 
-- **API.** The hybrid arm makes at most 23 proposer calls per cell (1 at initialisation and up to 22 expansions, D4), over 171 cells. The estimate in [api-cost-estimation.md](./api-cost-estimation.md) stands until the M2 pilot replaces it with measured usage. Only the fixed-library arm makes no calls. ICL (+MDA design) makes 23 forecast calls per cell and ICL (+LLM design) 23 forecasts and 22 designs, plus one retry for each unusable reply (§10); the first sends its first attempts through the Message Batches API at half price. The random-design, fixed-scale-BIC and SMC controls make their own expansion calls; the paper's fixed-scale arms reuse the paired arm's initialisation reply (Fig. 7 caption) instead of making a new call.
-- **CPU.** Each update refits at most 24 models with 9 starts each (8 random starts and a warm start) on at most 25 points, and runs 48 CMA-ES evaluations of $V(a)$. A seed law fits in about 40 ms, so refitting a full pool takes about a second, and longer when the laws have more parameters. A whole fixed-library cell, 9 seeds and 22 updates, was measured at about 11 s on one core, so that arm's 171 cells take about half an hour of CPU. This is cheap, so parallelise across cells, not within them. SMC costs about 100 particles × rungs × moves per model per update, which is why the paper limits it to a 12-world cohort (D12).
+- **API.** The hybrid arm makes at most 23 proposer calls per cell (1 at initialisation and up to 22 expansions, D4), over 171 cells. The estimate in [api-cost-estimation.md](./api-cost-estimation.md) stands until the M2 pilot replaces it with measured usage. Only the fixed-library arm makes no calls. ICL (+MDA design) makes 23 forecast calls per cell and ICL (+LLM design) 23 forecasts and 22 designs, plus one retry for each unusable reply (§10); the first sends its first attempts through the Message Batches API at half price. LLM-AutoSciLab makes 15 proposal calls and up to 5 arbitration calls per cell, over its five runs (§12). The random-design, fixed-scale-BIC and SMC controls make their own expansion calls; the paper's fixed-scale arms reuse the paired arm's initialisation reply (Fig. 7 caption) instead of making a new call.
+- **CPU.** Each update refits at most 24 models with 9 starts each (8 random starts and a warm start) on at most 25 points, and runs 48 CMA-ES evaluations of $V(a)$. A seed law fits in about 40 ms, so refitting a full pool takes about a second, and longer when the laws have more parameters. A whole fixed-library cell, 9 seeds and 22 updates, was measured at about 11 s on one core, so that arm's 171 cells take about half an hour of CPU. This is cheap, so parallelise across cells, not within them. SMC costs about 100 particles × rungs × moves per model per update, which is why the paper limits it to a 12-world cohort (D12). LLM-AutoSciLab is the costly arm: each of its 855 runs ends with an 800-iteration PySR fit, about a minute of wall time and two of CPU, so about 30 CPU-hours for the grid (§12, [api-cost-estimation.md](./api-cost-estimation.md)).
 
 ## Future to-dos
 

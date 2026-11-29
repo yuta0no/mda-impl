@@ -1,0 +1,5 @@
+{
+  "description": "LLM-AutoSciLab with the paper's common-validation selector: the whole pipeline rerun at B = 5, 10, 15, 20 and 25, each run ending with one 800-iteration PySR fit (App. B.3; spec §8, D25-D29)",
+  "config": {},
+  "scilab": {}
+}

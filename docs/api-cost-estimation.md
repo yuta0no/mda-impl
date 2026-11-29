@@ -4,6 +4,14 @@
 
 For the ChemBench experiment, *conservative estimate* of API cost is <$100 if we use Claude Haiku 5.5 with medium effort.
 
+| Arm | Calls per cell | Estimate |
+| --- | --- | --- |
+| MDA (hybrid) | 23 | $21 |
+| ICL (+MDA design) | 23 | $4, or $2 through the Message Batches API |
+| ICL (+LLM design) | 45 | $8 |
+| LLM-AutoSciLab | 15 to 20, over five runs | $15, and about 30 CPU-hours for PySR |
+| Total | | about $50 |
+
 
 ## Overview
 
@@ -56,6 +64,25 @@ total cost:
 
 (ICL-LLM) $\simeq$ $8 (more costly because additionally needs API to experiment selection)
 
-**LLM-AutoSciLab**: In the ChemBench configuration, each outer iteration makes one LLM call that both updates the working hypothesis (a primary law plus alternatives) and proposes search regions; the active-learning module then selects up to five concrete experiments within those regions. Additional calls propose adversarial validation experiments. Equations are fitted with PySR rather than by the LLM.
+**LLM-AutoSciLab** (`mda-impl scilab`, [blueprint](./blueprint.md) §12). The paper reruns the whole pipeline at each budget $B \in \{5, 10, 15, 20, 25\}$ (App. B.3), so one cell is five independent runs, which together collect $5 + 10 + 15 + 20 + 25 = 75$ observations.
 
-In the MDA paper it is evaluated at budgets far below its original setting ($B = 60$) and reaches a 15.8% pass rate vs. MDA's 78.4% at $B = 25$. Given the [PySR](https://github.com/astroautomata/PySR) compute and the availability of the reported numbers, we might as well skip rerunning this baseline.
+A run collects its observations in batches of five. Before each batch, one LLM call updates the working hypothesis (a primary law plus 2 to 5 alternatives) and proposes search regions; the active-learning module then selects the five conditions within them. After the last batch, PySR and SciPy fit the candidate laws, and one more LLM call arbitrates between the candidates that fit well enough (validation $R^2 \ge 0.7$), when there are two or more. Equations are fitted with PySR rather than by the LLM. With the intermediate symbolic refinement disabled, as in the paper, nothing else calls the LLM: the upstream loop's analysis and validation calls need an earlier fit.
+
+| Calls | Per run at budget $B$ | Per cell | 171 cells |
+| --- | --- | --- | --- |
+| Proposals | $B / 5$ | 15 | 2,565 |
+| Arbitrations | at most 1 | at most 5 | at most 855 |
+
+Prompt sizes, measured by running the vendored loop on a stub client, with no API call. The system prompt with its reply schema is 6,375 characters. The user prompt is 4,900 characters before any data and 8,400 with 20 observations: the goal, the universal mechanism grammar (most of it), the data table and the slope hints. This is mostly prose, so we assume 4,500 input tokens per proposal, an upper guess (the proposer prompts above, which are mostly numbers, run at 1.6 to 1.9 characters per token), and 2,000 per arbitration. Output is assumed at 10,000 tokens per proposal, as for the proposer, and 2,000 per arbitration, whose reply is one integer after the thinking.
+
+input: $(4{,}500 \times 15 + 2{,}000 \times 5) (\mathrm{tok / cell}) \times 171 (\mathrm{cell}) \simeq 13{,}300{,}000 (\mathrm{tokens})$
+
+output: $(10{,}000 \times 15 + 2{,}000 \times 5) (\mathrm{tok / cell}) \times 171 (\mathrm{cell}) \simeq 27{,}400{,}000 (\mathrm{tokens})$
+
+total cost: $\simeq$ $15
+
+An unusable reply is asked again, up to 3 attempts per call as upstream does, so the worst case is three times this. None of these calls can go through the Message Batches API: each prompt depends on the observations the replies before it led to.
+
+**Compute.** For this baseline the API is the smaller cost. PySR needs Julia, which `pysr` downloads on first use: about 3 minutes and 1.5 GB of disk, of which 1.1 GB goes into the virtual environment and the rest into the Julia depot. Each run ends with one 800-iteration fit of 20 populations on at most 20 training points. Measured on the development machine (48 cores, shared), one fit takes about a minute of wall time and two minutes of CPU, whatever the number of points (56 s with 3, 58 s with 8, 83 s with 20, the last including Julia's start-up): PySR runs in its serial mode, and Julia's own threads add a second core. The 855 runs therefore take about 30 CPU-hours, and a cell about 6 minutes on two cores, so `--jobs 16` finishes the grid in about an hour on that machine. The estimate counts the fits alone; the LLM's replies add their latency, and the SciPy fits of the LLM's hypotheses a few seconds per run.
+
+In the MDA paper the baseline is evaluated at budgets far below its original setting ($B = 60$) and reaches a 15.8% pass rate against MDA's 78.4% at $B = 25$. We first planned to quote those numbers and not rerun it. But Fig. 2a needs more than the numbers: its SciLab curve is drawn from the baseline's own predictions on each cell's query set, and its cohort is the cells where the baseline can be evaluated at every budget, so neither can be rebuilt without the runs.

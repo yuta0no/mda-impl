@@ -24,7 +24,8 @@ cp .env.sample .env          # then set ANTHROPIC_API_KEY in .env
 | `pre-commit run --all-files` | Every hook: file checks, ruff lint and format, `uv.lock` sync, and ty. |
 
 - Add dependencies with `uv add <package>`, or `uv add --dev <package>` for dev tools, so that `uv.lock` stays in sync. CI installs with `uv sync --locked`, which fails if the lock file is out of date.
-- `src/mda/_vendor` is excluded from ruff and ty and kept identical to upstream (see [Upstream code defects](#upstream-code-defects)), so don't edit it.
+- `src/mda/_vendor` is excluded from ruff and ty and kept identical to upstream but for the few changes its [README](./src/mda/_vendor/autoscilab/README.md) lists (see also [Upstream code defects](#upstream-code-defects)), so don't edit it.
+- No test needs Julia: PySR, which the LLM-AutoSciLab baseline fits its laws with, is faked. `MDA_TEST_PYSR=1 uv run pytest tests/test_scilab.py -k real_pysr` runs the one test of the real PySR, and installs Julia if it is missing (see [The LLM-AutoSciLab baseline](#the-llm-autoscilab-baseline)).
 
 ## Running the experiment
 
@@ -85,6 +86,24 @@ uv run mda-impl icl --arm icl-llm --worlds c0,c93 --seeds 0 --budgets 5,10,15,20
 - **Budgets.** `--budgets 5,10,15,20,25` forecasts at the paper's plotted budgets only, about a fifth of the forecasts. It changes the arm, so give it its own `--out`; a later run at every budget, into another out dir, replays the forecasts already made from the cache.
 - **Output.** As for `mda-impl run`: `runs/<arm>/<world>/s<seed>.json`, a manifest, transcripts, and cached replies under `cache/<arm>/`. An ICL log (`mda.icl.ICLLog`, `"schema": "icl/1"`) has, like a run log, `world`, `seed` and `steps`, each with `budget` and `eval.nmsle`, and also the observations used, the query conditions, each forecast's predictions, the conditions the LLM chose and how (`llm`, `retry` or `random`), and every LLM call with the error of each rejected reply. A failed forecast has no predictions and an nMSLE of `"inf"`.
 
+### The LLM-AutoSciLab baseline
+
+`mda-impl scilab` runs the paper's main baseline, LLM-AutoSciLab ("SciLab" in Fig. 2a): another agent, in which an LLM proposes hypotheses and search regions, a selector picks the conditions, and PySR and SciPy fit the laws. Its code is upstream's, vendored in `src/mda/_vendor/autoscilab/`; `src/mda/scilab.py` runs it as the paper did. Its arm file is `configs/scilab/scilab.json`.
+
+```sh
+uv run mda-impl scilab --arm scilab --worlds c0,c93 --seeds 0 --jobs 2   # two cells
+uv run mda-impl scilab --arm scilab --jobs 16                            # all 171 cells
+uv run mda-impl scilab --arm scilab --worlds c0 --seeds 0 --budgets 5,10 --out runs/scilab-try
+```
+
+- **A cell is five runs.** The pipeline is rerun from nothing at each budget B = 5, 10, 15, 20 and 25. A run collects exactly B observations of its own, five at a time, without the passive data D0, then fits its candidate laws and submits one. So a cell makes 75 observations, 15 LLM proposals and up to 5 LLM arbitrations.
+- **Julia.** Each run ends with a PySR fit, which needs Julia. `pysr` downloads it the first time it is imported: about 3 minutes and 1.5 GB, of which 1.1 GB goes into `.venv/julia_env` and the rest into the Julia depot, `~/.julia` unless `JULIA_DEPOT_PATH` names another place. Set it for every command if the home directory is short of space, such as `JULIA_DEPOT_PATH=/path/on/a/large/disk/.julia uv run mda-impl scilab ...`. Do the first import once, alone, before a run with `--jobs`: `uv run python -c "import pysr"`.
+- **Time and cost.** A fit takes about a minute and two cores, so a cell takes about 6 minutes and the grid about 30 CPU-hours: with `--jobs 16`, about an hour on a 48-core machine. The LLM calls cost about $15 for the grid (see [API cost](#api-cost)) and need `ANTHROPIC_API_KEY` in `.env`. Try a few cells first.
+- **What differs from upstream.** The paper's changes (App. B.3): its goal names no mechanism, no symbolic fit runs before the final one, the loop cannot ask for the ground truth, and the final law is chosen by the common-validation selector, which scores every candidate on the same held-out rows. Ours: the prompts do not name the world, and the LLM is Claude Haiku 5.5 through the other arms' client, so replies are cached under `cache/scilab/` and replayed. `"scilab": {"selector": "original"}` in the arm file keeps upstream's selector, and `"show_world": true` its prompt. See spec D25–D29.
+- **Reruns.** A finished cell is skipped, as for every arm. A cell that is run again replays its LLM replies from the cache, but PySR is not deterministic, so it can find other laws. A cell fails, writes no log and is retried by the next run when a request to the API fails, or when PySR cannot be imported or its fit raises.
+- **Output.** As for `mda-impl run`: `runs/scilab/<world>/s<seed>.json`, a manifest, transcripts, and next to each log `s<seed>.trace.txt`, what upstream's loop printed. A SciLab log (`mda.scilab.ScilabLog`, `"schema": "scilab/1"`) has one step per budget: the run's observations, the hypotheses of each batch, the candidate laws with their validation scores, the law submitted, the LLM calls, and `eval` with `rmsle`, `nmsle` and `passed`, scored as an MDA step is. A run without a law, or whose law cannot be evaluated somewhere on a set (a non-finite or complex value, or a rate at or below -1), scores `"inf"` there and does not pass.
+- **Untrusted expressions.** Upstream compiles the expressions the LLM and PySR write with `exec`, and so does `mda.scilab` to score them. Run the baseline where that is acceptable.
+
 ### The report
 
 `mda-impl report` reads the arms' out dirs under `runs/` and writes the numbers and figures to `reports/` (git-ignored, like `runs/`). It makes no API call, and leaves out, with a line saying so, whatever needs an arm that has no logs yet. An arm run to fewer budgets than a figure shows is drawn at the budgets it has, and has no contrast at a budget it did not reach.
@@ -96,9 +115,9 @@ uv run mda-impl report --storyboard hybrid/c10/0 --storyboard-budgets 3-15
 ```
 
 - **Output.** `summary.txt`, the lines it prints; `summary.json`, every number with its interval; and the figures `fig2a.png` (nMSLE against B, per arm), `fig2b.png` (the posterior storyboard of one cell), `fig6.png` (`hybrid` against `fixed`: nMSLE and pass rate) and `fig7.png` (CMA-ES against random design, per backend). `--format png,pdf` writes both formats.
-- **Numbers.** Pass rates at B = 15, 20 and 25 over all 171 cells, a missing log counting as a failure; the hybrid minus fixed pass rate at B = 15, over all worlds and over the 48 compound ones; and paired nMSLE ratios at B = 15, hybrid/fixed and CMA-ES/random. The paper's values are printed next to ours where it gives them.
-- **Aggregation.** nMSLE is averaged over the seeds of a world, then geometrically over worlds (Fig. 7: geometrically over cells), on the cells where every arm compared is finite at every budget shown. The paper's Fig. 2a cohort cannot be rebuilt, since it depends on LLM-AutoSciLab. Intervals are 95% percentile intervals over 5,000 world-bootstrap replicates; `--n-boot`, `--level` and `--boot-seed` change them, and `--ratio curve-ratio` the paired-ratio estimator. See spec §7, D19 and D21–D24.
-- **Arms.** An arm is the name of its out dir under `--runs`, or a path. The defaults are `--fig2a hybrid,icl-mda,icl-llm`, `--fig6 hybrid,fixed` and, for Fig. 7, the backends `BIC (fitted τ)=hybrid,hybrid-random`, `SMC=smc,smc-random` and `BIC, fixed library=fixed,fixed-random`; repeat `--fig7 LABEL=CMA,RANDOM` to choose others. Logs that are not `RunLog`s, such as the ICL baselines', are read for their nMSLE alone: they need `world`, `seed` and, per step, `budget` and `eval.nmsle`.
+- **Numbers.** Pass rates at B = 15, 20 and 25 over all 171 cells, a missing log counting as a failure; the hybrid minus fixed pass rate at B = 15, over all worlds and over the 48 compound ones; paired nMSLE ratios at B = 15, hybrid/fixed and CMA-ES/random; and the paired hybrid/SciLab ratio at B = 20 and 25. The paper's values are printed next to ours where it gives them.
+- **Aggregation.** nMSLE is averaged over the seeds of a world, then geometrically over worlds (Fig. 7: geometrically over cells), on the cells where every arm compared is finite at every budget shown. With the `scilab` arm among them, Fig. 2a's cohort follows the paper's rule, the cells where LLM-AutoSciLab can be evaluated at every budget (115 of its 171); without it, the report says the cohort is not the paper's. Intervals are 95% percentile intervals over 5,000 world-bootstrap replicates; `--n-boot`, `--level` and `--boot-seed` change them, and `--ratio curve-ratio` the paired-ratio estimator. See spec §7, D19 and D21–D24.
+- **Arms.** An arm is the name of its out dir under `--runs`, or a path. The defaults are `--fig2a hybrid,scilab,icl-mda,icl-llm`, `--fig6 hybrid,fixed` and, for Fig. 7, the backends `BIC (fitted τ)=hybrid,hybrid-random`, `SMC=smc,smc-random` and `BIC, fixed library=fixed,fixed-random`; repeat `--fig7 LABEL=CMA,RANDOM` to choose others. Logs that are not `RunLog`s, such as the baselines', are read for their nMSLE: they need `world`, `seed` and, per step, `budget` and `eval.nmsle`. When every step also has `eval.passed`, as in the SciLab logs, the passes are read too.
 
 
 ## API cost

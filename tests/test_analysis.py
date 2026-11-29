@@ -12,8 +12,13 @@ import pytest
 from mda.analysis import (
     BOOT_SEED,
     COMPOUND,
+    FIG2A_ARMS,
+    FIG2A_LABELS,
     LEVEL,
     N_BOOT,
+    PAPER_PASS_RATE,
+    PAPER_RATIO_HYBRID_SCILAB,
+    STYLES,
     ArmLogs,
     Estimate,
     aggregate_nmsle,
@@ -93,6 +98,20 @@ def write_icl_log(out: Path, world: str, seed: int, nmsle: dict[int, float | str
     path.parent.mkdir(parents=True, exist_ok=True)
     steps = [{"budget": b, "eval": {"nmsle": v}} for b, v in nmsle.items()]
     path.write_text(json.dumps({"schema": "icl-1", "world": world, "seed": seed, "steps": steps}))
+
+
+def write_scilab_log(out: Path, world: str, seed: int, nmsle: dict, passed=()) -> None:
+    """A log as the SciLab baseline writes it: another schema than a run log's, one step per
+    budget, each with `eval.nmsle` and `eval.passed`, and no pool."""
+    path = cell_path(out, world, seed)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    steps = [
+        {"budget": b, "eval": {"rmsle": 0.1, "nmsle": v, "passed": b in passed}}
+        for b, v in nmsle.items()
+    ]
+    path.write_text(
+        json.dumps({"schema": "scilab/1", "world": world, "seed": seed, "steps": steps})
+    )
 
 
 def arm(name: str, nmsle: dict, passed: dict | None = None) -> ArmLogs:
@@ -193,6 +212,34 @@ def test_unreadable_log_is_refused_with_its_path(tmp_path, content, message):
     with pytest.raises(ValueError, match=message) as info:
         load_arm(tmp_path)
     assert str(path) in str(info.value)
+
+
+def test_scilab_shaped_logs_load_with_their_passes_and_are_not_run_logs(tmp_path):
+    """The contract with feat/scilab: as ICL's, and `eval.passed` at every step."""
+    write_scilab_log(tmp_path, C0, 0, {5: 0.5, 10: "inf"}, passed={5})
+    write_scilab_log(tmp_path, C1, 1, {5: 0.25, 10: 0.125}, passed={5, 10})
+    with pytest.raises(ValueError, match="schema"):
+        RunLog.from_json(cell_path(tmp_path, C0, 0).read_text())
+    a = load_arm(tmp_path, name="scilab")
+    assert (a.kind, a.run_logs, a.budgets) == ("scored laws", False, (5, 10))
+    assert a.nmsle[(C0, 0)] == {5: 0.5, 10: math.inf}
+    assert a.passed == {(C0, 0): {5: True, 10: False}, (C1, 1): {5: True, 10: True}}
+    np.testing.assert_array_equal(
+        pass_values(a, [(C0, 0), (C1, 1), (C1, 0)], [5, 10]),
+        [[True, False], [True, True], [False, False]],  # a missing log is a failure
+    )
+    # A step without a pass leaves the arm with curves alone
+    d = json.loads(cell_path(tmp_path, C0, 0).read_text())
+    del d["steps"][1]["eval"]["passed"]
+    cell_path(tmp_path, C0, 0).write_text(json.dumps(d))
+    assert load_arm(tmp_path).passed is None and load_arm(tmp_path).kind == "nMSLE curves"
+
+
+def test_out_dir_mixing_logs_of_two_baselines_is_refused(tmp_path):
+    write_scilab_log(tmp_path, C0, 0, {5: 0.5})
+    write_icl_log(tmp_path, C0, 1, {5: 0.5})
+    with pytest.raises(ValueError, match="mixes logs of several schemas"):
+        load_arm(tmp_path)
 
 
 def test_run_log_of_the_current_schema_that_does_not_parse_is_refused(tmp_path):
@@ -747,7 +794,9 @@ def test_report_writes_the_numbers_and_figures_and_names_missing_arms(runs, tmp_
     text = "\n".join(lines)
     assert "icl-llm: no logs" in text
     assert "SMC: no logs for smc or smc-random" in text
-    assert summary["missing_arms"] == ["icl-llm", "hybrid-random", "smc", "smc-random"]
+    assert summary["missing_arms"] == ["scilab", "icl-llm", "hybrid-random", "smc", "smc-random"]
+    assert "not the paper's 115 cells in 54 worlds, which the SciLab arm defines" in text
+    assert "ratio_hybrid_scilab" not in summary["fig2a"]
     assert summary["arms"]["icl-mda"] == {
         "path": str(runs / "icl-mda"),
         "kind": "nMSLE curves",
@@ -797,6 +846,129 @@ def test_report_writes_the_numbers_and_figures_and_names_missing_arms(runs, tmp_
     assert written["settings"]["n_boot"] == 200
     assert written["fig2b"]["nmsle"][2] == "inf"  # the storyboard's cell at B = 5
     assert (out / "summary.txt").read_text() == "\n".join(lines) + "\n"
+
+
+def test_fig2a_has_the_scilab_curve_its_cohort_and_the_paper_s_contrast(runs, tmp_path):
+    """Fig. 2a with the baseline: four curves in the paper's order, on the cells where every arm
+    is finite, which the SciLab arm's failures cut as they cut the paper's cohort; its pass
+    rates; and the paired hybrid/SciLab ratio at B = 20 and 25 next to the paper's."""
+    assert FIG2A_ARMS == ("hybrid", "scilab", "icl-mda", "icl-llm")
+    assert FIG2A_LABELS["scilab"] == "SciLab: common validation"
+    assert STYLES["scilab"] not in [STYLES[a] for a in FIG2A_ARMS if a != "scilab"]
+    assert PAPER_PASS_RATE[("scilab", 20)] == PAPER_PASS_RATE[("scilab", 25)] == 15.8
+    rng = np.random.default_rng(2)
+    cells = grid_cells([C0, C10], [0, 1])
+    for world, seed in cells:
+        curve: dict[int, Any] = {b: float(np.exp(rng.normal(0, 1))) for b in (5, 10, 15, 20, 25)}
+        if (world, seed) == (C10, 1):
+            curve[20] = "inf"  # a law that cannot be evaluated on this cell's query set
+        if (world, seed) == (C0, 1):
+            del curve[25]  # a run that never finished
+        write_scilab_log(runs / "scilab", world, seed, curve, passed={25} if seed == 0 else ())
+    lines: list[str] = []
+    summary = report(
+        runs,
+        tmp_path / "report",
+        worlds=[C0, C10],
+        seeds=[0, 1],
+        fig2a=["hybrid", "scilab"],
+        storyboard_cell=None,
+        n_boot=120,
+        level=0.4,
+        seed=3,
+        say=lines.append,
+    )
+    text = "\n".join(lines)
+    # A level at which, with two worlds, the interval is not the default level's
+    boot: dict[str, Any] = {"n_boot": 120, "level": 0.4, "seed": 3}
+    hybrid, scilab = load_arm(runs / "hybrid"), load_arm(runs / "scilab")
+    # The cohort: seed 0 of both worlds. Seed 1 of c0 has no B = 25, and that of c10 is not
+    # finite at B = 20
+    common = cohort([hybrid, scilab], cells, (5, 10, 15, 20, 25))
+    assert common == [(C0, 0), (C10, 0)]
+    assert summary["fig2a"]["cells"] == 2 and summary["fig2a"]["worlds"] == 2
+    assert "the paper's rule, the SciLab arm being among them" in text
+    assert list(summary["fig2a"]["curves"]) == ["hybrid", "scilab"]
+    expected = aggregate_nmsle(
+        nmsle_values(scilab, common, (5, 10, 15, 20, 25)),
+        [w for w, _ in common],
+        (5, 10, 15, 20, 25),
+        **boot,
+    )
+    assert summary["fig2a"]["curves"]["scilab"] == expected.to_dict()
+    # Pass rates over all four cells, a missing budget counting as a failure
+    assert summary["pass_rates"]["scilab"][25]["passed"] == 2
+    assert summary["pass_rates"]["scilab"][25]["cells"] == 4
+    assert summary["pass_rates"]["scilab"][15]["passed"] == 0
+    assert "(paper 15.8%)" in text
+    # The contrast, at each budget on the cells finite in both arms there
+    for budget, n_cells in ((20, 3), (25, 3)):
+        pair = cohort([hybrid, scilab], cells, [budget])
+        assert len(pair) == n_cells
+        ratio = paired_ratio(
+            nmsle_values(hybrid, pair, [budget]),
+            nmsle_values(scilab, pair, [budget]),
+            [w for w, _ in pair],
+            [budget],
+            **boot,
+        )
+        assert summary["fig2a"]["ratio_hybrid_scilab"][str(budget)] == ratio.to_dict()
+        wide = paired_ratio(
+            nmsle_values(hybrid, pair, [budget]),
+            nmsle_values(scilab, pair, [budget]),
+            [w for w, _ in pair],
+            [budget],
+        )
+        assert wide.to_dict() != ratio.to_dict()  # the report's bootstrap settings are used
+        paper = PAPER_RATIO_HYBRID_SCILAB[budget]
+        assert f"nMSLE ratio hybrid/scilab at B={budget} (log-ratio, {n_cells} cells" in text
+        assert f"paper {paper[0]:.3g} ({paper[1]:.3g} to {paper[2]:.3g})" in text
+    assert PAPER_RATIO_HYBRID_SCILAB == {
+        20: (0.00624, 0.00263, 0.0158),
+        25: (0.00351, 0.00152, 0.00830),
+    }
+    assert (tmp_path / "report" / "fig2a.png").stat().st_size > 0
+
+    # A baseline run to B = 10 only has no contrast at 20 and 25, and the other estimator is used
+    for world, seed in cells:
+        write_scilab_log(runs / "short", world, seed, {5: 1.0, 10: 2.0})
+    lines.clear()
+    summary = report(
+        runs,
+        tmp_path / "short",
+        worlds=[C0, C10],
+        seeds=[0, 1],
+        fig2a=["hybrid", "short"],
+        storyboard_cell=None,
+        n_boot=20,
+        say=lines.append,
+    )
+    assert "ratio_hybrid_scilab" not in summary["fig2a"]
+    assert summary["fig2a"]["curves"]["short"]["budgets"] == [5, 10]
+
+
+def test_fig2a_contrast_uses_the_report_s_ratio_method(runs, tmp_path):
+    cells = grid_cells([C0, C10], [0, 1])
+    rng = np.random.default_rng(4)
+    for world, seed in cells:
+        curve = {b: float(np.exp(rng.normal(0, 1))) for b in (5, 10, 15, 20, 25)}
+        write_scilab_log(runs / "scilab", world, seed, curve)
+    grid: dict[str, Any] = {"worlds": [C0, C10], "seeds": [0, 1], "storyboard_cell": None}
+    grid |= {"n_boot": 30, "say": lambda _: None}
+    a = report(runs, tmp_path / "a", **grid)["fig2a"]["ratio_hybrid_scilab"]
+    b = report(runs, tmp_path / "b", ratio="curve-ratio", **grid)["fig2a"]["ratio_hybrid_scilab"]
+    hybrid, scilab = load_arm(runs / "hybrid"), load_arm(runs / "scilab")
+    for method, got in (("log-ratio", a), ("curve-ratio", b)):
+        want = paired_ratio(
+            nmsle_values(hybrid, cells, [25]),
+            nmsle_values(scilab, cells, [25]),
+            [w for w, _ in cells],
+            [25],
+            method=cast(Any, method),
+            n_boot=30,
+        )
+        assert got["25"] == want.to_dict()
+    assert a["25"]["value"] != b["25"]["value"]
 
 
 def test_report_with_no_arms_says_so_and_draws_nothing(tmp_path):

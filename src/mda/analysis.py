@@ -5,7 +5,7 @@ The numbers, from run logs to intervals:
 - `load_arm` reads an arm's out dir, `<out>/<world>/s<seed>.json` as `mda.grid` writes it. It
   needs only `world`, `seed` and, per step, `budget` and `eval.nmsle`, so it also reads logs that
   are not `RunLog`s, such as the ICL baselines'. A log that `RunLog.from_json` reads also gives
-  the cell's passes.
+  the cell's passes, and so does one whose every step has `eval.passed`, the SciLab baseline's.
 - `nmsle_values` and `pass_values` lay an arm out as one row per cell and one column per budget.
   A cell without a log, or a log without a budget, is NaN in the first and a failure in the
   second (spec §7: failures are counted).
@@ -61,7 +61,8 @@ N_TOP_LAWS = 5  # Fig. 2b: "colors track the five laws attaining the most poster
 COMPOUND = "compound"  # the 48 worlds outside the seed library (spec §8, "out-of-library")
 
 # Default arms of each figure, by out-dir name under the runs dir
-FIG2A_ARMS = ("hybrid", "icl-mda", "icl-llm")
+# In the order of the paper's legend
+FIG2A_ARMS = ("hybrid", "scilab", "icl-mda", "icl-llm")
 FIG6_ARMS = ("hybrid", "fixed")
 # Fig. 7: (backend, CMA-ES arm, random-design arm). "smc" is the arm planned in blueprint §11.
 # The fixed-library pair is not in the paper's figure; it is the pair that runs without an API
@@ -74,7 +75,19 @@ STORYBOARD = ("hybrid", "c10_mm_competitive_arrhenius", 0)  # (arm, world, seed)
 
 # The paper's numbers (spec §8), printed next to ours; intervals as (estimate, lower, upper)
 type _Interval = tuple[float, float, float]
-PAPER_PASS_RATE: dict[tuple[str, int], float] = {("hybrid", 20): 74.9, ("hybrid", 25): 78.4}
+PAPER_PASS_RATE: dict[tuple[str, int], float] = {
+    ("hybrid", 20): 74.9,
+    ("hybrid", 25): 78.4,
+    ("scilab", 20): 15.8,
+    ("scilab", 25): 15.8,
+}
+# Fig. 2a's paired contrast (App. B.4): the hybrid/SciLab nMSLE ratio at B = 20 and 25
+FIG2A_CONTRAST = ("hybrid", "scilab")
+FIG2A_CONTRAST_BUDGETS = (20, 25)
+PAPER_RATIO_HYBRID_SCILAB: dict[int, _Interval] = {
+    20: (0.00624, 0.00263, 0.0158),
+    25: (0.00351, 0.00152, 0.00830),
+}
 PAPER_PASS_DIFFERENCE: dict[str, _Interval] = {  # hybrid minus fixed at B = 15, in points
     "all": (33.3, 22.8, 43.9),
     COMPOUND: (39.6, 27.8, 51.4),
@@ -101,8 +114,11 @@ class ArmLogs:
     name: str
     path: Path
     nmsle: Mapping[Cell, Mapping[int, float]]  # NaN where the log has no number
-    # Each cell's passes, when its log is a `RunLog`; None when the arm's logs are not (ICL)
+    # Each cell's passes, when its logs record them: a `RunLog`, or a log whose every step has
+    # `eval.passed` (SciLab). None when the arm's logs do not (ICL)
     passed: Mapping[Cell, Mapping[int, bool]] | None
+    # Whether the logs are `RunLog`s, which alone have a pool to draw a storyboard from
+    run_logs: bool = True
 
     @property
     def cells(self) -> list[Cell]:
@@ -115,7 +131,9 @@ class ArmLogs:
 
     @property
     def kind(self) -> str:
-        return "nMSLE curves" if self.passed is None else "run logs"
+        if self.passed is None:
+            return "nMSLE curves"
+        return "run logs" if self.run_logs else "scored laws"
 
 
 def load_arm(out_dir: str | os.PathLike[str], name: str | None = None) -> ArmLogs:
@@ -124,11 +142,13 @@ def load_arm(out_dir: str | os.PathLike[str], name: str | None = None) -> ArmLog
     A log is `<out>/<world>/s<seed>.json`, a JSON object with `world`, `seed` and `steps`, each step
     with `budget` and `eval.nmsle`, in ascending budget; a non-finite number is the string "inf",
     "-inf" or "nan". Nothing else is needed, so an arm without passes or pools (ICL) loads too.
-    When every log is a `RunLog` of the current schema, the passes are read with it.
+    When every log is a `RunLog` of the current schema, the passes are read with it. They are
+    also read from logs of another schema whose every step has a boolean `eval.passed`, as the
+    SciLab baseline's have.
 
     Raises `FileNotFoundError` when `out_dir` holds no log, and `ValueError` naming the file when
     a log cannot be read, holds another cell than its path says, or when the dir mixes `RunLog`s
-    with other logs.
+    with other logs, or logs of several schemas.
     """
     out = Path(out_dir)
     paths = sorted(p for p in out.glob("*/s*.json") if _LOG_NAME.fullmatch(p.name))
@@ -136,6 +156,7 @@ def load_arm(out_dir: str | os.PathLike[str], name: str | None = None) -> ArmLog
         raise FileNotFoundError(f"no run logs in {out}")
     nmsle: dict[Cell, dict[int, float]] = {}
     passed: dict[Cell, dict[int, bool]] = {}
+    schemas: set[Any] = set()
     for path in paths:
         match = _LOG_NAME.fullmatch(path.name)
         assert match is not None
@@ -151,14 +172,23 @@ def load_arm(out_dir: str | os.PathLike[str], name: str | None = None) -> ArmLog
             nmsle[cell] = {
                 b: _number(s["eval"]["nmsle"]) for b, s in zip(budgets, d["steps"], strict=True)
             }
+            schemas.add(d.get("schema"))
             if d.get("schema") == SCHEMA:
                 log = RunLog.from_json(text)
                 passed[cell] = {s.budget: bool(s.eval.passed) for s in log.steps}
+            elif all(isinstance(s["eval"].get("passed"), bool) for s in d["steps"]):
+                passed[cell] = {
+                    b: s["eval"]["passed"] for b, s in zip(budgets, d["steps"], strict=True)
+                }
         except (ValueError, KeyError, TypeError) as e:
             raise ValueError(f"{path}: not a run log ({e!r})") from e
-    if passed and len(passed) < len(nmsle):
+    if SCHEMA in schemas and len(schemas) > 1:
         raise ValueError(f"{out} mixes run logs (mda.run, schema {SCHEMA}) with other logs")
-    return ArmLogs(name or out.name, out, nmsle, passed or None)
+    if len(schemas) > 1:
+        raise ValueError(f"{out} mixes logs of several schemas: {sorted(map(str, schemas))}")
+    if passed and len(passed) < len(nmsle):  # one schema, but only some logs record passes
+        passed = {}
+    return ArmLogs(name or out.name, out, nmsle, passed or None, run_logs=schemas == {SCHEMA})
 
 
 def load_run_log(out_dir: str | os.PathLike[str], world: str, seed: int) -> RunLog:
@@ -543,9 +573,12 @@ def storyboard(log: RunLog, budgets: Sequence[int], n_top: int = N_TOP_LAWS) -> 
 # -- Figures ---------------------------------------------------------------------------------------
 
 # Colours from the dataviz reference palette (light mode, white surface). Each set drawn together
-# was checked with its validator: the Fig. 2a lines (blue, orange, aqua) and the Fig. 7 lines
-# (blue, red, green) pass on all pairs, the storyboard's five bars on adjacent pairs. Line styles
-# and markers differ too, so no series is told apart by colour alone
+# was checked with its validator: the Fig. 2a lines without SciLab (blue, orange, aqua) and the
+# Fig. 7 lines (blue, red, green) pass on all pairs, the storyboard's five bars on adjacent pairs.
+# No four hues of the palette pass on all pairs, so Fig. 2a's four lines (blue, yellow, aqua,
+# orange, in the legend's order) pass on adjacent pairs: yellow against orange is safe for
+# colour-blind readers and close for the others. Line styles and markers differ too, so no series
+# is told apart by colour alone
 BLUE, ORANGE, AQUA, YELLOW, MAGENTA = "#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"
 GREEN, RED, GREY, LIGHT_GREY = "#008a17", "#ec4647", "#737373", "#b5b5b5"
 INK, INK_2, GRID = "#191919", "#666666", "#e7e7e7"
@@ -562,6 +595,7 @@ class Style:
 # A style follows the arm (or backend), whichever figure it is in
 STYLES = {
     "hybrid": Style(BLUE, "-", "o"),
+    "scilab": Style(YELLOW, "--", "s"),
     "icl-mda": Style(AQUA, ":", "^"),
     "icl-llm": Style(ORANGE, "-.", "D"),
     "fixed": Style(GREY, "--", "o"),
@@ -574,6 +608,7 @@ _SPARE_STYLES = (Style(GREEN, "-", "s"), Style(RED, "--", "v"), Style(YELLOW, "-
 # Legend labels of the arms, per figure, as the paper names them
 FIG2A_LABELS = {
     "hybrid": "MDA + EIG",
+    "scilab": "SciLab: common validation",
     "icl-mda": "ICL + MDA design",
     "icl-llm": "ICL + LLM design",
     "fixed": "MDA fixed library",
@@ -946,7 +981,13 @@ def report(
         r.line(
             f"  cohort: {len(common)} of {len(cells)} cells in {nw} worlds, where every arm shown "
             f"({', '.join(a.name for a in group)}) has a finite nMSLE at every B it was evaluated "
-            "at (the paper's 115 cells in 54 worlds cannot be rebuilt: spec §7)"
+            + (
+                "at (the paper's rule, the SciLab arm being among them; its own cohort is 115 "
+                "cells in 54 worlds: spec §7)"
+                if FIG2A_CONTRAST[1] in shown and shown[FIG2A_CONTRAST[1]]
+                else "at (not the paper's 115 cells in 54 worlds, which the SciLab arm defines: "
+                "spec §7)"
+            )
         )
         series = []
         styles = styles_for([a.name for a in group])
@@ -969,6 +1010,7 @@ def report(
                 )
         else:
             r.line("  the cohort is empty; not drawn")
+        _fig2a_contrast(r, arms, cells, ratio, boot)
 
     # Fig. 2b
     r.line("\nFig. 2b: posterior storyboard")
@@ -976,7 +1018,7 @@ def report(
         r.line("  not asked for")
     else:
         arm_name, world, cell_seed = storyboard_cell
-        if arm_name not in arms or arms[arm_name].passed is None:
+        if arm_name not in arms or not arms[arm_name].run_logs or arms[arm_name].passed is None:
             r.line(f"  {arm_name}: no run logs; not drawn")
         else:
             try:
@@ -1035,6 +1077,47 @@ def report(
     (out / "summary.txt").write_text("\n".join(r.summary["text"]) + "\n")
     (out / "summary.json").write_text(json.dumps(_strict(r.summary), indent=2) + "\n")
     return r.summary
+
+
+def _fig2a_contrast(
+    r: "_Report",
+    arms: Mapping[str, ArmLogs],
+    cells: Sequence[Cell],
+    ratio: RatioMethod,
+    boot: dict[str, Any],
+) -> None:
+    """The paired hybrid/SciLab nMSLE ratio at B = 20 and 25, next to the paper's (App. B.4)."""
+    a_name, b_name = FIG2A_CONTRAST
+    if a_name not in arms or b_name not in arms:
+        return
+    a, b = arms[a_name], arms[b_name]
+    out: dict[str, Any] = {}
+    for budget in FIG2A_CONTRAST_BUDGETS:
+        if not evaluated_budgets(a, [budget]) or not evaluated_budgets(b, [budget]):
+            r.line(
+                f"  nMSLE ratio {a_name}/{b_name} at B={budget}: not evaluated in both; left out"
+            )
+            continue
+        pair = cohort([a, b], cells, [budget])
+        if not pair:
+            r.line(f"  nMSLE ratio {a_name}/{b_name} at B={budget}: no cell finite in both")
+            continue
+        rat = paired_ratio(
+            nmsle_values(a, pair, [budget]),
+            nmsle_values(b, pair, [budget]),
+            [w for w, _ in pair],
+            [budget],
+            method=ratio,
+            **boot,
+        )
+        r.line(
+            f"  nMSLE ratio {a_name}/{b_name} at B={budget} ({ratio}, {len(pair)} cells finite "
+            f"in both): {_ci(rat.at(budget), '.3g')}; "
+            f"paper {_ci(PAPER_RATIO_HYBRID_SCILAB[budget], '.3g')}"
+        )
+        out[str(budget)] = rat.to_dict()
+    if out:
+        r.summary.setdefault("fig2a", {})["ratio_hybrid_scilab"] = out
 
 
 def _strict(obj: Any) -> Any:
