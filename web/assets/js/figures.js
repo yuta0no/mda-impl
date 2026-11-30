@@ -276,7 +276,9 @@ export function lineChart(o) {
       values: log ? log.values : o.y.ticks,
       ...(log ? { labelExpr: log.labelExpr } : { format: o.y.format ?? "~g" }),
       minExtent: Y_EXTENT,
-      maxExtent: Y_EXTENT,
+      // Percentages over many decades are wider than the shared extent ("1,000,000%"): the axis
+      // then takes the room its labels need, so that its title stays clear of them
+      ...(o.y.percent ? {} : { maxExtent: Y_EXTENT }),
     },
   };
 
