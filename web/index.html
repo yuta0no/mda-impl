@@ -65,6 +65,65 @@
                 held-out conditions. Lower is better.
               </li>
             </ul>
+            <h3 id="errors">How the two errors are defined</h3>
+            <p>
+              Both compare a predicted rate with the true rate, the world's law without noise, on a log scale.
+              Write
+              <math><msub><mi>ℓ</mi><mi>i</mi></msub><mo>=</mo><mi>log</mi><mo stretchy="false">(</mo><mn>1</mn><mo>+</mo><msub><mi>y</mi><mi>i</mi></msub><mo stretchy="false">)</mo></math>
+              for the true rate at condition <i>i</i>, and
+              <math><msub><mover><mi>ℓ</mi><mo>^</mo></mover><mi>i</mi></msub><mo>=</mo><mi>log</mi><mo stretchy="false">(</mo><mn>1</mn><mo>+</mo><msub><mover><mi>y</mi><mo>^</mo></mover><mi>i</mi></msub><mo stretchy="false">)</mo></math>
+              for the predicted one.
+            </p>
+            <div class="formula">
+            <math display="block">
+              <mrow>
+              <mi>nMSLE</mi>
+              <mo>=</mo>
+              <mfrac>
+                <mrow>
+                  <munderover><mo>∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover>
+                  <msup>
+                    <mrow><mo stretchy="false">(</mo><msub><mover><mi>ℓ</mi><mo>^</mo></mover><mi>i</mi></msub><mo>−</mo><msub><mi>ℓ</mi><mi>i</mi></msub><mo stretchy="false">)</mo></mrow>
+                    <mn>2</mn>
+                  </msup>
+                </mrow>
+                <mrow>
+                  <munderover><mo>∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover>
+                  <msup>
+                    <mrow><mo stretchy="false">(</mo><msub><mi>ℓ</mi><mi>i</mi></msub><mo>−</mo><mover><mi>ℓ</mi><mo>¯</mo></mover><mo stretchy="false">)</mo></mrow>
+                    <mn>2</mn>
+                  </msup>
+                </mrow>
+              </mfrac>
+              <mo>,</mo>
+              <mspace width="1.5em"></mspace>
+              <mi>RMSLE</mi>
+              <mo>=</mo>
+              <msqrt>
+                <mfrac><mn>1</mn><mi>n</mi></mfrac>
+                <munderover><mo>∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover>
+                <msup>
+                  <mrow><mo stretchy="false">(</mo><msub><mover><mi>ℓ</mi><mo>^</mo></mover><mi>i</mi></msub><mo>−</mo><msub><mi>ℓ</mi><mi>i</mi></msub><mo stretchy="false">)</mo></mrow>
+                  <mn>2</mn>
+                </msup>
+              </msqrt>
+              </mrow>
+            </math>
+            </div>
+            <ul>
+              <li>
+                <strong>nMSLE</strong> is taken over the cell's <i>n</i> = 60 held-out conditions, with
+                <math><mover><mi>ℓ</mi><mo>¯</mo></mover></math> the mean of the
+                <math><msub><mi>ℓ</mi><mi>i</mi></msub></math>. It is the mean squared log error divided by the
+                variance of the true log rates: predicting their mean everywhere scores 1, and a perfect
+                prediction 0.
+              </li>
+              <li>
+                <strong>RMSLE</strong> is taken over the benchmark's own test grid of <i>n</i> = 1,000
+                conditions, the same for every cell of a world.
+              </li>
+              <li>A prediction that is not a finite number makes either error infinite.</li>
+            </ul>
           </div>
         </section>
 
@@ -101,7 +160,7 @@
                 count all cells.
               </li>
               <li>
-                <strong>Settings the paper leaves open.</strong> Each one is a numbered default, D1 to D29, in
+                <strong>Settings the paper leaves open.</strong> Each one is a numbered default, D1 to D30, in
                 the
                 <a href="https://github.com/yuta0no/mda-impl/blob/main/docs/chembench-spec.md">specification</a>,
                 with the alternative it was chosen over.

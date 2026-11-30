@@ -1,23 +1,31 @@
-"""Check the Claude client by hand: count proposer-prompt tokens, or make one real call.
+"""Check an LLM client by hand: count proposer-prompt tokens, or make one real call.
 
     uv run python tools/llm_check.py count   # free: the official count_tokens endpoint
     uv run python tools/llm_check.py call    # one real call (under $0.01), cached under cache/
+    uv run python tools/llm_check.py call --provider vllm --model Qwen/Qwen3.8-27B   # a local model
 
-Both read ANTHROPIC_API_KEY from `.env`. The prompts are rendered by `mda.propose.render_prompt`
-from realistic data, the observations of one world. `count` measures the smallest prompt (the
-init call, 3 observations, no refining section) and the largest (an expansion at the last step:
-25 observations and a full pool of 24 fitted forms, with the budget/phase line).
+The client is the default arm's, Claude Haiku 5.5 at medium effort, unless `--provider`, `--model`
+and `--effort` name another. Claude reads ANTHROPIC_API_KEY from `.env`. A model served by vLLM
+is reached at VLLM_BASE_URL, also read from `.env` (by default http://localhost:8000/v1); its
+calls are free, and its client cannot count tokens.
+
+The prompts are rendered by `mda.propose.render_prompt` from realistic data, the observations of
+one world. `count` measures the smallest prompt (the init call, 3 observations, no refining
+section) and the largest (an expansion at the last step: 25 observations and a full pool of 24
+fitted forms, with the budget/phase line).
 """
 
 import argparse
 import sys
+from dataclasses import replace
 from pathlib import Path
+from typing import get_args
 
 import numpy as np
 from dotenv import load_dotenv
 
 from mda.bench import World, WorldSpec, from_unit
-from mda.config import DEFAULTS
+from mda.config import DEFAULTS, Effort, Provider
 from mda.hypothesis import HYPOTHESES_SCHEMA, Hypothesis, Param, parse_hypotheses
 from mda.library import SEED_LIBRARY
 from mda.llm import LLMClient, make_llm
@@ -108,12 +116,27 @@ def call(llm: LLMClient) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=["count", "call"])
+    parser.add_argument(
+        "--provider", choices=get_args(Provider.__value__), default=DEFAULTS.llm_provider
+    )
+    parser.add_argument(
+        "--model",
+        default=DEFAULTS.llm_model,
+        help="the model ID, or the name a vLLM server serves its model under",
+    )
+    parser.add_argument("--effort", choices=get_args(Effort.__value__), default=DEFAULTS.llm_effort)
     args = parser.parse_args()
     load_dotenv()
-    llm = make_llm(
-        DEFAULTS, cache_dir=ROOT / "cache", transcript=ROOT / "runs/smoke/transcript.jsonl"
+    config = replace(
+        DEFAULTS, llm_provider=args.provider, llm_model=args.model, llm_effort=args.effort
     )
-    {"count": count, "call": call}[args.command](llm)
+    llm = make_llm(
+        config, cache_dir=ROOT / "cache", transcript=ROOT / "runs/smoke/transcript.jsonl"
+    )
+    try:
+        {"count": count, "call": call}[args.command](llm)
+    except NotImplementedError as e:  # `count` on a client that cannot count tokens
+        sys.exit(str(e))
 
 
 if __name__ == "__main__":

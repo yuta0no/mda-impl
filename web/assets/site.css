@@ -128,6 +128,12 @@ a:hover {
   border-radius: 4px;
 }
 
+/* No last line of one short word, where the browser can avoid it */
+p,
+li {
+  text-wrap: pretty;
+}
+
 h1,
 h2,
 h3 {
@@ -251,20 +257,41 @@ main > .wrap > * + * {
 
 .lead {
   font-size: 1.1rem;
-  max-width: 68ch;
 }
 
+/* Text runs to the page's width, as the cards do: a narrower column of text beside full-width
+   cards reads as lines that break too early */
 .prose > * + * {
   margin-top: 12px;
-}
-
-.prose {
-  max-width: 72ch;
 }
 
 .prose ul {
   margin: 12px 0 0;
   padding-left: 1.2em;
+}
+
+.prose h3 {
+  margin-top: 20px;
+  font-size: 1.05rem;
+}
+
+/* A displayed formula: it scrolls sideways by itself on a narrow screen */
+.formula {
+  margin: 16px 0;
+  padding: 4px 0;
+  font-size: 1.15rem;
+  overflow-x: auto;
+}
+
+/* A law written as code, on several lines for a compound world */
+.law {
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  background: var(--wash);
+  border-radius: 8px;
+  font: 0.85rem/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .prose li + li {
@@ -287,7 +314,6 @@ section > *,
 
 section > h2 + p {
   margin-top: -6px;
-  max-width: 72ch;
   color: var(--ink-2);
 }
 
@@ -333,7 +359,6 @@ section > h2 + p {
 .note {
   color: var(--ink-2);
   font-size: 0.875rem;
-  max-width: 78ch;
 }
 
 .banner {
@@ -443,6 +468,7 @@ select {
 
 .segmented {
   display: inline-flex;
+  align-self: flex-start; /* as wide as its options, not as its label */
   border: 1px solid var(--axis);
   border-radius: 8px;
   overflow: hidden;

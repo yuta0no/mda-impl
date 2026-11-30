@@ -20,13 +20,16 @@ from mda.analysis import (
     PAPER_RATIO_CMA_RANDOM,
     PAPER_RATIO_HYBRID_FIXED,
     PAPER_RATIO_HYBRID_SCILAB,
+    constant_fits,
     load_run_log,
     report,
     storyboard,
 )
+from mda.bench import true_law
 from mda.cli import main
 from mda.config import DEFAULTS
 from mda.grid import MANIFEST, Arm, cell_path, run_grid, select_worlds
+from mda.library import SEED_BY_WORLD
 from mda.run import Evaluation, ModelRecord, RunLog, StepRecord
 from mda.site import INDEX, SCHEMA, check_target, paper_numbers, write_snapshot
 from mda.site import _code_state as real_code_state  # the fixture `code_version` replaces it
@@ -561,6 +564,163 @@ def test_passes_are_each_cell_s_at_the_budgets_of_the_pass_rates(published):
         cells = [r for r in rows if (r["arm"], r["budget"]) == (row["arm"], row["budget"])]
         assert sum(r["passed"] is True for r in cells) == row["passed"]
         assert len(cells) == row["cells"]
+
+
+# -- Laws and constants (D30) ----------------------------------------------------------------------
+
+
+def fitted_log(world: str, seed: int) -> RunLog:
+    """A run log whose pool holds two laws at every budget: an LLM law with the largest weight
+    until B = 10, and the world's seed (if it has one), each constant off by 1/B."""
+    steps = []
+    for b in BUDGETS:
+        pool = [
+            ModelRecord(
+                "llm_law", "a*C_A + b", ["a", "b"], [float(b), 0.5], 1.0, 0.0, 0.6, 0.0, "init", 3
+            )
+        ]
+        if world in SEED_BY_WORLD:
+            law, truth = SEED_BY_WORLD[world], true_law(world).constants
+            assert truth is not None
+            names = [q.name for q in law.params]
+            theta = [truth[n] * (1 + 1 / b) for n in names]
+            weight = 0.4 if b < 10 else 0.9
+            pool.append(
+                ModelRecord(law.name, law.expr, names, theta, 1.0, 0.0, weight, 0.0, "seed", 3)
+            )
+        best = max(range(len(pool)), key=lambda i: pool[i].weight)
+        steps.append(
+            StepRecord(
+                budget=b,
+                x=None if b == 3 else [0.0] * 7,
+                y=None if b == 3 else 1.0,
+                design=None if b == 3 else "cma",
+                e_star=None,
+                n_added=0,
+                n_e=0,
+                cap=24,
+                map=best,
+                pool=pool,
+                llm_calls=[],
+                eval=Evaluation(rmsle=0.1, nmsle=0.5, passed=False),
+            )
+        )
+    return RunLog(world, seed, "LLMProposer", DEFAULTS.to_dict(), [], [], steps)
+
+
+class Fitted:
+    """A snapshot of one arm whose logs hold fitted constants: two canonical worlds and a
+    compound one, one seed, with no log for the second canonical world."""
+
+    def __init__(self, base: Path) -> None:
+        self.runs = base / "runs"
+        for world in (WORLDS[0], WORLDS[2]):
+            write_log(self.runs / "hybrid", world, 0, fitted_log(world, 0).to_json())
+        self.summary = make_report(self.runs, base / "report", worlds=WORLDS[:3], seeds=[0])
+        self.site = write_snapshot(base / "web" / "results" / "fitted", self.summary, now=NOW)
+
+    def data(self, name: str) -> dict[str, Any]:
+        return read(self.site / "data" / f"{name}.json")
+
+
+@pytest.fixture(scope="module")
+def fitted(tmp_path_factory) -> Fitted:
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(mda.site, "_code_state", clean_code)
+        return Fitted(tmp_path_factory.mktemp("fitted"))
+
+
+def test_world_files_hold_the_true_law_of_every_world(published):
+    for world in WORLDS:
+        truth, law = published.data(f"worlds/{world}")["truth"], true_law(world)
+        assert truth["law"] == law.text
+        if law.constants is None:
+            assert truth["constants"] is None
+        else:
+            assert truth["constants"] == {
+                "fields": ["name", "value"],
+                "rows": [list(item) for item in law.constants.items()],
+            }
+    assert published.data(f"worlds/{WORLDS[0]}")["truth"]["constants"] is not None
+    assert published.data(f"worlds/{WORLDS[2]}")["truth"]["constants"] is None
+
+
+def test_world_files_hold_the_law_with_the_largest_weight_and_its_constants(fitted):
+    world = WORLDS[0]
+    fits = fitted.data(f"worlds/{world}")["fits"]
+    assert fits["arm"] == "hybrid"
+    law = SEED_BY_WORLD[world]
+    truth = true_law(world).constants
+    assert truth is not None
+    budgets = [5, 10, 15, 20, 25]  # of Fig. 2a and of the pass rates
+    assert fits["laws"] == {
+        "fields": ["seed", "budget", "name", "expr", "origin", "weight"],
+        "rows": [[0, 5, "llm_law", "a*C_A + b", "init", 0.6]]
+        + [[0, b, law.name, law.expr, "seed", 0.9] for b in budgets[1:]],
+    }
+    assert fits["constants"]["fields"] == ["seed", "budget", "name", "value"]
+    assert fits["constants"]["rows"] == [[0, 5, "a", 5.0], [0, 5, "b", 0.5]] + [
+        [0, b, q.name, truth[q.name] * (1 + 1 / b)] for b in budgets[1:] for q in law.params
+    ]
+
+
+def test_world_files_hold_the_constants_of_the_true_form_in_a_canonical_world(fitted):
+    world = WORLDS[0]
+    errors = fitted.data(f"worlds/{world}")["fits"]["errors"]
+    assert errors["fields"] == [
+        "seed",
+        "budget",
+        "name",
+        "true",
+        "fitted",
+        "error",
+        "weight",
+        "top",
+    ]
+    want = constant_fits(load_run_log(fitted.runs / "hybrid", world, 0))
+    assert errors["rows"] == [
+        [0, f.budget, f.name, f.true, f.fitted, f.error, f.weight, f.top] for f in want
+    ]
+    rows = table(errors)
+    assert [r["budget"] for r in rows] == [b for b in BUDGETS for _ in SEED_BY_WORLD[world].params]
+    assert all(r["error"] == pytest.approx(1 / r["budget"]) for r in rows)
+    assert [r["top"] for r in rows if r["budget"] in (9, 10)] == [False, False, True, True]
+    # A compound world has laws, but no constant to compare; a world without a log has neither
+    compound = fitted.data(f"worlds/{WORLDS[2]}")["fits"]
+    assert compound["errors"]["rows"] == [] and len(compound["laws"]["rows"]) == 5
+    assert fitted.data(f"worlds/{WORLDS[1]}")["fits"] is None
+
+
+def test_constants_summary_is_the_report_s(fitted):
+    summary = fitted.summary["constants"]["hybrid"]
+    assert summary["cells"] == 2 and summary["budgets"] == list(BUDGETS)
+    assert summary["in_pool"] == [1] * 23 and summary["top"] == [0] * 7 + [1] * 16
+    got = fitted.data("aggregates")["constants"]
+    assert got["fields"] == [
+        "arm",
+        "budget",
+        "cells",
+        "in_pool",
+        "top",
+        "n",
+        "median",
+        "p90",
+        "max",
+    ]
+    assert got["rows"] == [
+        ["hybrid", b, 2, *(summary[k][j] for k in ("in_pool", "top", "n", "median", "p90", "max"))]
+        for j, b in enumerate(BUDGETS)
+    ]
+    assert [row[6] for row in got["rows"]] == pytest.approx([1 / b for b in BUDGETS])
+
+
+def test_arms_without_pools_give_no_constants(published):
+    """The toy pools of `make_runs` hold no seed law, and the baselines' logs hold no pool."""
+    rows = table(published.data("aggregates")["constants"])
+    assert rows == []
+    for world in WORLDS:
+        fits = published.data(f"worlds/{world}")["fits"]
+        assert fits["arm"] == "hybrid" and fits["errors"]["rows"] == []
 
 
 # -- The paper's numbers ---------------------------------------------------------------------------

@@ -17,12 +17,18 @@ type Bic = Literal["profiled", "fixed"]  # the noise scale of the BIC (spec §3)
 type Check = Literal["cached", "prequential"]  # the predictive-check variant (D5)
 type Design = Literal["cma", "random"]  # how the next condition is chosen (spec §6)
 type Space = Literal["raw", "log1p"]  # the space in which V(a) compares predictions (D9)
-# The LLM providers that `mda.llm.make_llm` has a client for (spec §9)
-type Provider = Literal["anthropic"]
+# The LLM providers that `mda.llm.make_llm` has a client for (spec §9): Claude through the
+# Anthropic API, or a model served locally by vLLM
+type Provider = Literal["anthropic", "vllm"]
 # How the LLM-AutoSciLab baseline chooses its final law among its candidates (D26)
 type ScilabSelector = Literal["common-validation", "original"]
-# Claude's effort levels (`output_config.effort`). Other providers name and scale theirs
-# differently, so a new backend defines its own
+# The reasoning-effort levels `llm_effort` can name. Providers name and scale theirs differently,
+# and each takes its own. Claude's are `ClaudeEffort`, and its client refuses the others when it
+# is built. vLLM's API takes them all (`reasoning_effort`) and leaves them to the chat template
+# of the model it serves: "none" turns thinking off, and Qwen3.8, which has "low", "medium" and
+# "xhigh", fails a request at any other
+type Effort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+# Claude's effort levels (`output_config.effort`)
 type ClaudeEffort = Literal["low", "medium", "high", "xhigh", "max"]
 
 
@@ -80,12 +86,13 @@ class MDAConfig:
     # client's `provider`, which is part of the reply-cache key
     llm_provider: Provider = "anthropic"
     llm_model: str = "claude-haiku-5-5"
-    llm_effort: ClaudeEffort = "medium"  # the paper's model ran at medium reasoning effort
+    llm_effort: Effort = "medium"  # the paper's model ran at medium reasoning effort
     # Room for adaptive thinking plus a reply of up to 12 hypotheses. Thinking tokens count
-    # against this cap, and a non-streaming request must stay under the SDK's ~21K-token limit
+    # against this cap, and a non-streaming request to Claude must stay under the Anthropic
+    # SDK's ~21K-token limit
     llm_max_tokens: int = 16_000
-    # The SDK retries 408, 409, 429, 5xx and connection errors with exponential backoff. Its
-    # default of 2 retries is short for an unattended run of several hours
+    # Each provider's SDK retries 408, 409, 429, 5xx and connection errors with exponential
+    # backoff. Their default of 2 retries is short for an unattended run of several hours
     llm_max_retries: int = 5
     max_attempts: int = 3  # attempts per proposer call before going on without candidates (D14)
     structured_output: bool = True  # request the hypotheses JSON schema (D15)

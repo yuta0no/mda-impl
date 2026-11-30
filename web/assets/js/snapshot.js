@@ -5,7 +5,18 @@
 import { loadIndex, loadSnapshot } from "./data.js";
 import { el, fill, select } from "./dom.js";
 import * as fmt from "./format.js";
-import { coverage, fig2a, fig6, fig7, passGrid, passRates, provenance, warnings, worldExplorer } from "./sections.js";
+import {
+  constants,
+  coverage,
+  fig2a,
+  fig6,
+  fig7,
+  passGrid,
+  passRates,
+  provenance,
+  warnings,
+  worldExplorer,
+} from "./sections.js";
 
 const root = document.getElementById("snapshot");
 
@@ -75,6 +86,7 @@ async function main() {
     fig2a(snapshot),
     fig6(snapshot),
     fig7(snapshot),
+    constants(snapshot),
     grid,
     explorer,
     provenance(snapshot),

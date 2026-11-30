@@ -11,7 +11,8 @@ that report read, into one snapshot, a directory of its own under `web/results/`
       data/passes.json                each cell's pass at the budgets of the pass rates
       data/paper.json                 the paper's numbers (spec §8) that ours are shown next to
       data/worlds/<world>.json        each arm's nMSLE and pass per seed and budget in one world,
-                                      and the storyboards (Fig. 2b) of its cells
+                                      the storyboards (Fig. 2b) of its cells, its true law, and
+                                      the laws the agent held with their fitted constants
       figs/                           the report's static figures
 
 - **The numbers are the report's.** The aggregates are the entries of the report's summary, laid
@@ -62,13 +63,14 @@ from mda.analysis import (
     ArmLogs,
     Cell,
     _strict,
+    constant_fits,
     grid_cells,
     load_arm,
     load_run_log,
     storyboard,
     styles_for,
 )
-from mda.bench import canonical_worlds
+from mda.bench import canonical_worlds, true_law
 
 SCHEMA = 1  # of every file of a snapshot and of the index; the site's JS refuses any other
 INDEX = "index.json"  # beside the snapshots' directories
@@ -97,6 +99,9 @@ PAPER = {
 # Where the paper reports each number of `mda.analysis.PAPER_*`. All are printed as numbers
 # ("text"); a value read off one of the paper's figures would be "figure" (spec §7)
 _WHERE_RESULTS, _WHERE_FIG6, _WHERE_FIG7 = "App. B.4", "Fig. 6 caption", "Fig. 7 caption"
+
+# The statistics of `mda.analysis.summarise_constants`, in the order of their table
+_CONSTANT_STATS = ("in_pool", "top", "n", "median", "p90", "max")
 
 # The fields of a manifest's LLM totals that are published (`mda.grid`, `mda.llm.run_batch`)
 _LLM_FIELDS = (
@@ -203,7 +208,14 @@ def write_snapshot(
         for world in worlds:
             _write(
                 tmp / "data" / "worlds" / f"{world}.json",
-                _world(world, seeds, arms, boards, settings["storyboard_budgets"]),
+                _world(
+                    world,
+                    seeds,
+                    arms,
+                    boards,
+                    settings["storyboard_budgets"],
+                    sorted({*settings["fig2a_budgets"], *settings["pass_budgets"]}),
+                ),
             )
         _replace(site, tmp)
     except BaseException:
@@ -601,6 +613,15 @@ def _aggregates(s: Mapping[str, Any], figures: Sequence[Sequence[str]]) -> dict[
         ),
         "series": _table(["figure", "series", "label", "hue", "dash", "marker"], series),
         "cohorts": cohorts,
+        # The constants of the true form in the canonical worlds (D30), per arm with run logs
+        "constants": _table(
+            ["arm", "budget", "cells", "in_pool", "top", "n", "median", "p90", "max"],
+            [
+                [_public(spec), b, c["cells"], *(c[k][j] for k in _CONSTANT_STATS)]
+                for spec, c in s.get("constants", {}).items()
+                for j, b in enumerate(c["budgets"])
+            ],
+        ),
         "figures": _table(["figure", "file"], figures),
     }
 
@@ -702,9 +723,13 @@ def _world(
     arms: Mapping[str, ArmLogs],
     board_arm: ArmLogs | None,
     board_budgets: Sequence[int],
+    law_budgets: Sequence[int],
 ) -> dict[str, Any]:
     """One world's file: every arm's nMSLE and pass per seed and budget, as its logs have them,
-    and the storyboard (D24) of each of its cells in the storyboard arm."""
+    the world's true law, and from the logs of the storyboard arm, for each of its cells: the
+    storyboard (D24), the law with the largest weight and its fitted constants at the budgets of
+    `law_budgets`, and, in a canonical world, the constants of the true form next to the
+    benchmark's at every budget (D30)."""
     curves = []
     for arm in arms.values():
         for seed in seeds:
@@ -713,19 +738,42 @@ def _world(
             # In ascending budget, as `load_arm` requires of a log's steps
             for budget, value in arm.nmsle.get(cell, {}).items():
                 curves.append([arm.name, seed, budget, value, passed.get(budget)])
+    truth = true_law(world)
     content: dict[str, Any] = {
         "world": world,
+        "truth": {
+            "law": truth.text,
+            "constants": None
+            if truth.constants is None
+            else _table(["name", "value"], truth.constants.items()),
+        },
         "curves": _table(["arm", "seed", "budget", "nmsle", "passed"], curves),
         "storyboard": None,
+        "fits": None,
     }
     if board_arm is None:
         return content
     laws, weights, steps = [], [], []
-    wanted = set(board_budgets)
+    held, constants, errors = [], [], []
+    wanted, at = set(board_budgets), set(law_budgets)
+    logged = False
     for seed in seeds:
         if (world, seed) not in board_arm.nmsle:
             continue
         log = load_run_log(board_arm.path, world, seed)
+        logged = True
+        for step in log.steps:
+            if step.budget in at and step.map is not None:
+                m = step.pool[step.map]
+                held.append([seed, step.budget, m.name, m.expr, m.origin, m.weight])
+                constants += [
+                    [seed, step.budget, name, value]
+                    for name, value in zip(m.params, m.theta, strict=True)
+                ]
+        errors += [
+            [seed, f.budget, f.name, f.true, f.fitted, f.error, f.weight, f.top]
+            for f in constant_fits(log)
+        ]
         if not any(step.budget in wanted for step in log.steps):
             continue  # a storyboard needs one of its budgets
         board = storyboard(log, board_budgets)
@@ -748,6 +796,18 @@ def _world(
             "weights": _table(["seed", "budget", "rank", "weight"], weights),
             # `retained`: at an expansion, the new models still in the pool after pruning
             "steps": _table(["seed", "budget", "nmsle", "pool_size", "retained"], steps),
+        }
+    if logged:
+        content["fits"] = {
+            "arm": board_arm.name,
+            # The law with the largest weight after each update, and its constants
+            "laws": _table(["seed", "budget", "name", "expr", "origin", "weight"], held),
+            "constants": _table(["seed", "budget", "name", "value"], constants),
+            # The true form's constants (`mda.analysis.ConstantFit`); no row outside the
+            # canonical worlds
+            "errors": _table(
+                ["seed", "budget", "name", "true", "fitted", "error", "weight", "top"], errors
+            ),
         }
     return content
 

@@ -182,14 +182,23 @@ function powerOfTen(exponent) {
   return `10${[...String(exponent)].map((c) => SUPERSCRIPT[c]).join("")}`;
 }
 
-/** A log axis over the decades of `domain`: its ticks, and their labels as powers of ten. */
-function logAxis(domain) {
+/** A decade of a fraction as a percentage: 1e-2 is "1%", 1e1 is "1,000%". */
+function percentOfTen(exponent) {
+  const percent = exponent + 2;
+  return `${percent < 0 ? `0.${"0".repeat(-percent - 1)}1` : (10 ** percent).toLocaleString("en-GB")}%`;
+}
+
+/**
+ * A log axis over the decades of `domain`: its ticks, and their labels as powers of ten, or as
+ * percentages when the values are fractions (`percent`).
+ */
+function logAxis(domain, percent = false) {
   const lo = Math.round(Math.log10(domain[0]));
   const hi = Math.round(Math.log10(domain[1]));
   const step = hi - lo > 10 ? 2 : 1;
   const exponents = [];
   for (let e = lo; e <= hi; e += 1) exponents.push(e);
-  const labels = exponents.map((e) => `'${powerOfTen(e)}'`).join(",");
+  const labels = exponents.map((e) => `'${percent ? percentOfTen(e) : powerOfTen(e)}'`).join(",");
   return {
     values: exponents.filter((e) => (e - lo) % step === 0).map((e) => Number(`1e${e}`)),
     labelExpr: `[${labels}][round(log(datum.value) / LN10) - (${lo})]`,
@@ -225,7 +234,8 @@ function endLabels(o, height) {
  * - `t`, `width`, `height`, `description`.
  * - `x`: `{title, ticks, domain, band, hide}`. With `band`, x is the band scale of the bar chart
  *   stacked above it, so that the two line up; `hide` leaves the axis' labels out.
- * - `y`: `{title, log, domain, ticks, format, write(row)}`: `write` is a row's value as text.
+ * - `y`: `{title, log, percent, domain, ticks, format, write(row)}`: `write` is a row's value as
+ *   text, and `percent` labels a log axis of fractions in percent.
  * - `series`: `[{key, label, style: {color, dash, shape}, rows: [{x, y, lo, hi, off}]}]`. A row's
  *   `y` is null where there is no value to draw; `off` marks one that is not finite, which is
  *   drawn as a cross at the top of the chart.
@@ -254,7 +264,7 @@ export function lineChart(o) {
       ? { labels: false, ticks: false, title: null }
       : { values: o.x.ticks, labelAngle: 0, labelOverlap: true, ...(o.x.band ? {} : { format: "d" }) },
   };
-  const log = o.y.log ? logAxis(o.y.domain) : null;
+  const log = o.y.log ? logAxis(o.y.domain, o.y.percent) : null;
   const y = {
     field: "y",
     type: "quantitative",

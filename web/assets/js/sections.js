@@ -751,16 +751,263 @@ function storyboardCard(snapshot, data, seed) {
   });
 }
 
+// -- Fitted constants (spec D30) -------------------------------------------------------------
+
+const CONSTANT_STATS = [
+  { key: "median", label: "Median", hue: "blue", dash: "-", marker: "o" },
+  { key: "p90", label: "90th percentile", hue: "orange", dash: "--", marker: "s" },
+  { key: "max", label: "Largest", hue: "aqua", dash: ":", marker: "^" },
+];
+const CONSTANT_HUES = ["blue", "orange", "aqua", "yellow", "magenta", "green", "violet"];
+const CONSTANT_MARKERS = ["o", "s", "^", "D", "v", "P"];
+const ERROR_TITLE = "Relative error (log scale)";
+const ORIGIN = { seed: "starting library", init: "LLM, at the start", expand: "LLM, at an expansion" };
+
+/** The summary's rows for the arm that is shown: the storyboard's, or the first that has any. */
+function constantRows(snapshot) {
+  const arms = [...new Set(snapshot.constants.map((r) => r.arm))];
+  const featured = snapshot.provenance.settings.storyboard?.arm;
+  const arm = arms.includes(featured) ? featured : arms[0];
+  return snapshot.constants.filter((r) => r.arm === arm && r.n > 0);
+}
+
+function constantsCard(snapshot) {
+  const rows = constantRows(snapshot);
+  if (!rows.length) return null;
+  const budgets = rows.map((r) => r.budget);
+  return figureCard({
+    title: "Error of the fitted constants",
+    sub:
+      `${armLabel(snapshot, rows[0].arm)}, canonical worlds: |fitted − true| / true over the constants ` +
+      "of the true law; lower is better",
+    toggle: true,
+    series: CONSTANT_STATS.map((s) => ({ key: s.key, label: s.label, style: (t) => lineKey(styleOf(s, t)) })),
+    charts: [
+      {
+        build: ({ width, t, shown }) => {
+          const visible = CONSTANT_STATS.filter((s) => shown(s.key));
+          return lineChart({
+            t,
+            width,
+            height: 300,
+            description: `Relative error of the fitted constants against the budget: ${visible.map((s) => s.label).join(", ")}`,
+            endLabels: true,
+            x: { title: X_TITLE, ticks: budgets, domain: [budgets[0] - 0.6, budgets[budgets.length - 1] + 0.6] },
+            y: {
+              title: ERROR_TITLE,
+              log: true,
+              percent: true,
+              domain: logDomain(rows.flatMap((r) => visible.map((s) => r[s.key]))),
+              write: (r) => fmt.relative(r.y),
+            },
+            series: visible.map((s) => ({
+              key: s.key,
+              label: s.label,
+              style: styleOf(s, t),
+              rows: rows.map((r) => ({ x: r.budget, y: r[s.key] })),
+            })),
+          });
+        },
+      },
+    ],
+    table: () =>
+      table({
+        rows,
+        columns: [
+          { label: "B", header: true, value: (r) => r.budget },
+          { label: "Cells with the true law in the pool", num: true, value: (r) => `${r.in_pool} of ${r.cells}` },
+          { label: "With the largest weight", num: true, value: (r) => r.top },
+          { label: "Constants", num: true, value: (r) => r.n },
+          ...CONSTANT_STATS.map((s) => ({ label: s.label, num: true, value: (r) => fmt.relative(r[s.key]) })),
+        ],
+      }),
+  });
+}
+
+function constantsNote(snapshot) {
+  const rows = constantRows(snapshot);
+  const last = rows[rows.length - 1];
+  return el(
+    "p",
+    { class: "note" },
+    "The agent starts with the law of each canonical world in its library, with the constants free. Each constant, " +
+      "as fitted to the observations so far, is compared with the benchmark's value. At B = " +
+      `${last.budget} that law is in the pool of ${last.in_pool} of the ${fmt.plural(last.cells, "cell")}, and ` +
+      `has the largest weight in ${last.top}. An observation carries 1% noise and a background effect of ` +
+      "temperature and pH of up to about 6%, which the true law leaves out, so the constants that fit the data " +
+      "best are not exactly the benchmark's. The other worlds are left out: a law proposed for them need not " +
+      "have the true law's constants.",
+  );
+}
+
+/** The fitted constants as a card with its note, for the front page; null when there are none. */
+export function constantsOf(snapshot) {
+  const card = constantsCard(snapshot);
+  return card && [card.element, constantsNote(snapshot)];
+}
+
+export function constants(snapshot) {
+  const nodes = constantsOf(snapshot);
+  if (!nodes) return null;
+  return section(
+    "constants",
+    "Fitted constants",
+    "How close the constants of the true law come to the benchmark's, as observations arrive. Each world's " +
+      "own constants are under “One world at a time”.",
+    ...nodes,
+  );
+}
+
+/** A law's fitted constants in one line: "kcat = 4.964, Km = 0.1004". */
+function constantsText(rows) {
+  return rows.map((c) => `${c.name} = ${fmt.sig(c.value, 4)}`).join(", ");
+}
+
+/** A world's true law, and the law with the largest weight in one seed with its constants. */
+function lawsCard(snapshot, data, seed) {
+  if (!data.truth && !data.fits) return null;
+  const laws = data.fits ? data.fits.laws.filter((r) => r.seed === seed) : [];
+  const fitted = (law) => data.fits.constants.filter((c) => c.seed === seed && c.budget === law.budget);
+  return el(
+    "div",
+    { class: "card stack" },
+    el("div", { class: "card-title" }, "Laws and constants"),
+    data.truth
+      ? el(
+          "div",
+          {},
+          el("div", { class: "card-sub" }, "The true law, as the benchmark computes it"),
+          el("pre", { class: "law" }, data.truth.law),
+        )
+      : null,
+    laws.length
+      ? table({
+          caption: `The law with the largest weight in seed ${seed}, ${armLabel(snapshot, data.fits.arm)}`,
+          rows: laws,
+          columns: [
+            { label: "B", header: true, value: (r) => r.budget },
+            { label: "Law", value: (r) => [r.name, el("span", { class: "arm-id" }, ORIGIN[r.origin] ?? r.origin)] },
+            { label: "Expression", value: (r) => el("span", { class: "mono" }, r.expr) },
+            { label: "Fitted constants", value: (r) => el("span", { class: "mono" }, constantsText(fitted(r))) },
+            { label: "Weight", num: true, value: (r) => fmt.sig(r.weight) },
+          ],
+        })
+      : null,
+  );
+}
+
+/** A canonical world's constants in one seed, against the benchmark's; null when it has none. */
+function constantErrorsCard(snapshot, data, seed) {
+  const rows = (data.fits?.errors ?? []).filter((r) => r.seed === seed);
+  if (!rows.length) return null;
+  const names = [...new Set(rows.map((r) => r.name))];
+  const budgets = [...new Set(rows.map((r) => r.budget))].sort((a, b) => a - b);
+  const style = (i) => ({
+    hue: CONSTANT_HUES[i % CONSTANT_HUES.length],
+    dash: "-",
+    marker: CONSTANT_MARKERS[i % CONSTANT_MARKERS.length],
+  });
+  const at = new Map(rows.map((r) => [`${r.name}|${r.budget}`, r]));
+  const shownAt = snapshot.provenance.settings.fig2a_budgets.filter((b) => budgets.includes(b));
+  return figureCard({
+    title: "Constants of the true law",
+    sub: `Seed ${seed} of ${data.world}, ${armLabel(snapshot, data.fits.arm)}: |fitted − true| / true; lower is better`,
+    toggle: true,
+    series: names.map((name, i) => ({ key: name, label: name, style: (t) => lineKey(styleOf(style(i), t)) })),
+    charts: [
+      {
+        build: ({ width, t, shown }) => {
+          const visible = names.filter((name) => shown(name));
+          return lineChart({
+            t,
+            width,
+            height: 240,
+            description: `Relative error of each fitted constant against the budget, seed ${seed} of ${data.world}`,
+            endLabels: true,
+            x: { title: X_TITLE, ticks: budgets, domain: [budgets[0] - 0.6, budgets[budgets.length - 1] + 0.6] },
+            y: {
+              title: ERROR_TITLE,
+              log: true,
+              percent: true,
+              domain: logDomain(rows.filter((r) => visible.includes(r.name)).map((r) => Math.abs(r.error))),
+              write: (r) =>
+                `${fmt.signedRelative(r.error)} (fitted ${fmt.sig(r.fitted, 4)}, true ${fmt.sig(r.true, 4)})`,
+            },
+            series: visible.map((name) => ({
+              key: name,
+              label: name,
+              style: styleOf(style(names.indexOf(name)), t),
+              rows: rows
+                .filter((r) => r.name === name)
+                .map((r) => ({
+                  x: r.budget,
+                  y: Math.abs(r.error) || null,
+                  error: r.error,
+                  fitted: r.fitted,
+                  true: r.true,
+                })),
+            })),
+          });
+        },
+      },
+    ],
+    table: () =>
+      table({
+        caption: "Fitted value and its error against the benchmark's",
+        rows: names,
+        columns: [
+          { label: "Constant", header: true, value: (name) => name },
+          { label: "True", num: true, value: (name) => fmt.sig(at.get(`${name}|${budgets[0]}`).true, 4) },
+          ...shownAt.map((b) => ({
+            label: `B = ${b}`,
+            num: true,
+            value: (name) => {
+              const r = at.get(`${name}|${b}`);
+              return r ? `${fmt.sig(r.fitted, 4)} (${fmt.signedRelative(r.error)})` : fmt.noValue;
+            },
+          })),
+        ],
+      }),
+    footer: [
+      el(
+        "p",
+        { class: "note" },
+        "The law of the true form, from the starting library, wherever it is in the pool: it need not be the " +
+          "law with the largest weight.",
+      ),
+    ],
+  });
+}
+
 /**
- * The storyboard of one cell on its own, for the front page: resolves to nodes, or to null
- * when the snapshot has no storyboard for the cell.
+ * The storyboard of one world on its own, for the front page, with a choice among the seeds
+ * that have one. It opens on `seed`, or on the first seed when `seed` has none. Resolves to a
+ * node, or to null when the snapshot has no storyboard for the world.
  */
 export async function storyboardOf(snapshot, world, seed) {
   if (!snapshot.worlds.some((w) => w.world === world)) return null;
   const data = await loadWorld(snapshot, world);
   if (!data.storyboard) return null;
-  const card = storyboardCard(snapshot, data, seed);
-  return card && [card.element, staticLinks(snapshot, "fig2b")];
+  const seeds = snapshot.seeds.filter((s) => data.storyboard.steps.some((r) => r.seed === s));
+  if (!seeds.length) return null;
+  const drawn = snapshot.provenance.settings.storyboard; // the cell of the static figure
+  const slot = el("div", { class: "stack", "aria-live": "polite" });
+  let card = null;
+  const show = (s) => {
+    card?.destroy();
+    card = storyboardCard(snapshot, data, s);
+    const isDrawn = drawn && drawn.world === world && drawn.seed === s;
+    fill(slot, card.element, isDrawn ? staticLinks(snapshot, "fig2b") : null);
+  };
+  show(seeds.includes(seed) ? seed : seeds[0]);
+  if (seeds.length === 1) return slot;
+  const control = segmented({
+    label: "Seed of the storyboard",
+    options: seeds.map((s) => ({ value: s, label: String(s) })),
+    value: seeds.includes(seed) ? seed : seeds[0],
+    onChange: show,
+  });
+  return el("div", { class: "stack" }, el("div", { class: "controls" }, control), slot);
 }
 
 /**
@@ -785,7 +1032,7 @@ export function worldExplorer(snapshot, { start = {}, onChange = () => {} } = {}
   const previous = el("button", { type: "button", class: "button", onClick: () => step(-1) }, "Previous");
   const next = el("button", { type: "button", class: "button", onClick: () => step(1) }, "Next");
   const seedControl = segmented({
-    label: "Seed of the storyboard",
+    label: "Seed of the storyboard and the laws",
     options: snapshot.seeds.map((s) => ({ value: s, label: String(s) })),
     value: state.seed,
     onChange: (s) => {
@@ -837,6 +1084,10 @@ export function worldExplorer(snapshot, { start = {}, onChange = () => {} } = {}
           ),
       );
     }
+    nodes.push(lawsCard(snapshot, data, state.seed));
+    const errors = constantErrorsCard(snapshot, data, state.seed);
+    if (errors) cards.push(errors);
+    nodes.push(errors?.element);
     const kind = snapshot.worlds.find((w) => w.world === data.world).kind;
     add(
       content,
