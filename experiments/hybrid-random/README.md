@@ -71,7 +71,7 @@ Over all 171 cells, with 95% world-bootstrap intervals. The difference is paired
 
 ## Milestone
 
-This is one of the controls of M3 (blueprint, "Milestones"): the CMA-ES/random nMSLE ratio is below 1 under the BIC backend with a fitted scale. The same contrast under the fixed library and under SMC, and the fixed-library arm of Fig. 6, have not run.
+This is one of the controls of M3 (blueprint, "Milestones"): the CMA-ES/random nMSLE ratio is below 1 under the BIC backend with a fitted scale. The same contrast under the fixed library and under SMC has not run. The fixed-library arm of Fig. 6 ran after this one ([experiments/fixed](../fixed/README.md)).
 
 ## Outputs
 
