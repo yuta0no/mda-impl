@@ -665,7 +665,7 @@ Fig. 2a has a fourth curve, "SciLab: common validation", and restricts every met
   - **Sampling.** It is not in the arm files, because the client sends no sampling parameter. The repositories differ: Qwen3.5-27B ships a `generation_config.json` with temperature 0.6, top-p 0.95 and top-k 20, and the 4B and 9B ship none, so vLLM's own defaults would apply to them. Every server of the sweep must therefore be started with the same `--override-generation-config`. The probe used temperature 1.0, top-p 0.95 and top-k 20, the values Qwen3.8-27B ships. The experiment's README is to record what its servers were started with.
 - **Remaining.**
   - Nothing checks the server before a run: when it is down, or serves another model, each call raises `LLMError` and its cell fails.
-  - The sweep itself: its sampling values, then its pilots and runs (§13).
+  - The sweep itself: its pilot and runs (§13). [experiments/qwen-size-sweep](../experiments/qwen-size-sweep/README.md) holds its setup, the Slurm scripts that submit one job per arm, and a timing pilot, which projects about three hours for the three arms side by side.
 - **Done when** a real call through the client succeeds and is cached, and cells of the hybrid arm run end to end on a local model. Done.
 
 ## Milestones
