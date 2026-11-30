@@ -2,6 +2,15 @@
  "schema": 1,
  "snapshots": [
   {
+   "name": "fixed-library",
+   "title": "Figs. 2, 6 and 7: the baselines, the fixed library and random design",
+   "date": "2026-11-30T15:41:07+00:00",
+   "arms": ["hybrid", "scilab", "icl-mda", "icl-llm", "fixed", "hybrid-random"],
+   "cells": 171,
+   "worlds": 57,
+   "seeds": [0, 1, 2]
+  },
+  {
    "name": "random-design",
    "title": "Figs. 2 and 7: the three baselines and random design",
    "date": "2026-11-30T14:20:38+00:00",
