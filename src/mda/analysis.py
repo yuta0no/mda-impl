@@ -902,6 +902,18 @@ def report(
         **boot,
         "ratio": ratio,
         "interval": "percentile, worlds resampled with replacement (D21)",
+        # What was asked for, so that the summary describes its report in full: a snapshot of
+        # the results site is built from it (`mda.site`)
+        "world_ids": list(dict.fromkeys(worlds)),
+        "fig2a": list(fig2a),
+        "fig2a_budgets": list(fig2a_budgets),
+        "fig6": list(fig6),
+        "fig7": [list(backend) for backend in fig7],
+        "control_budgets": list(control_budgets),
+        "storyboard": None if storyboard_cell is None else list(storyboard_cell),
+        "storyboard_budgets": list(storyboard_budgets),
+        "pass_budgets": list(pass_budgets),
+        "headline_budget": headline_budget,
     }
     r.line(
         f"{len(cells)} cells: {len(set(worlds))} worlds x seeds "
@@ -991,7 +1003,13 @@ def report(
         )
         series = []
         styles = styles_for([a.name for a in group])
-        r.summary["fig2a"] = {"cells": len(common), "worlds": nw, "curves": {}}
+        r.summary["fig2a"] = {
+            "cells": len(common),
+            "worlds": nw,
+            "curves": {},
+            "arms": [a.name for a in group],  # those that define the cohort
+            "cohort": [list(c) for c in common],
+        }
         if common:
             cw = [w for w, _ in common]
             for a in group:

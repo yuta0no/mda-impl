@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Results · MDA on ChemBench</title>
+    <meta name="description" content="One snapshot of the results of the Model Discovery Agent reproduction on ChemBench." />
+    <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="assets/site.css" />
+    <!-- The page's only third-party code: the chart libraries, each at an exact version and
+         checked against its hash. Without them the tables still show every number. -->
+    <script defer src="https://cdn.jsdelivr.net/npm/vega@5.33.1/build/vega.min.js" integrity="sha384-NMXhl2TbCXxcN7o4ROC56Funm78m4AylL8gMg/7Kn4YU+wrm23K9l7cY8lDRXQ9d" crossorigin="anonymous"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/vega-lite@5.23.0/build/vega-lite.min.js" integrity="sha384-D9LYH0esGjcxQJsBuxOuXtCDJGXRWW1+KhluzWPqi0rLJmiR/ygPChefaD+rFFDQ" crossorigin="anonymous"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/vega-embed@6.29.0/build/vega-embed.min.js" integrity="sha384-M+Ax7e/WFJpxSOF09HzI+Sj4wg9ottVd/uxmV2ItGGh02fLH28t2FAOJx3TJBap5" crossorigin="anonymous"></script>
+    <script type="module" src="assets/js/snapshot.js"></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="wrap">
+        <a class="brand" href="index.html">MDA on ChemBench</a>
+        <nav class="site-nav" aria-label="Site">
+          <a href="index.html">Overview</a>
+          <a href="snapshot.html" aria-current="page">Latest results</a>
+          <a href="https://github.com/yuta0no/mda-impl">Code</a>
+        </nav>
+      </div>
+    </header>
+    <main>
+      <div class="wrap" id="snapshot">
+        <p class="empty">Loading the snapshot…</p>
+        <noscript>
+          <p class="empty">
+            This page loads its data with JavaScript, which is off. The same numbers are in the files under
+            <a href="results/index.json">results/</a>.
+          </p>
+        </noscript>
+      </div>
+    </main>
+    <footer class="site-footer">
+      <div class="wrap">
+        <a href="https://arxiv.org/abs/2608.09696v5">The paper (arXiv:2608.09696)</a>
+        <a href="https://github.com/yuta0no/mda-impl">Repository</a>
+        <a href="https://github.com/yuta0no/mda-impl/blob/main/docs/chembench-spec.md">Specification</a>
+        <a href="https://github.com/yuta0no/mda-impl/blob/main/docs/blueprint.md">Implementation blueprint</a>
+        <a href="https://github.com/yuta0no/mda-impl/blob/main/docs/api-cost-estimation.md">API cost</a>
+      </div>
+    </footer>
+  </body>
+</html>

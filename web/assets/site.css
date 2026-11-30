@@ -1,0 +1,912 @@
+/* The results site's one stylesheet (blueprint §14).
+
+   Colours are tokens on :root, with the dark theme under prefers-color-scheme. The figures'
+   colours are the dataviz reference palette that `mda.analysis` draws the static figures with:
+   the same hues, each at its light or dark step. `assets/js/theme.js` reads them from here, so a
+   colour is defined once. */
+
+:root {
+  color-scheme: light;
+
+  /* Chrome and ink */
+  --page: #f9f9f9;
+  --surface: #ffffff;
+  --ink: #191919;
+  --ink-2: #666666;
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --border: rgba(11, 11, 11, 0.1);
+  --wash: rgba(11, 11, 11, 0.04);
+  --link: #1757ac;
+  --focus: #257de0;
+  --warn-bg: #fff6de;
+  --warn-ink: #5c4300;
+  --scroll-shadow: rgba(11, 11, 11, 0.22);
+
+  /* Categorical hues, by name: a series keeps its hue in every figure */
+  --viz-blue: #257de0;
+  --viz-orange: #f47230;
+  --viz-aqua: #00b894;
+  --viz-yellow: #f2a600;
+  --viz-magenta: #ee7fac;
+  --viz-green: #008a17;
+  --viz-violet: #6a4ce2;
+  --viz-red: #ec4647;
+  --viz-grey: #737373; /* a de-emphasised series: the fixed-library arm */
+  --viz-other: #b5b5b5; /* "all other laws" */
+
+  /* Sequential blue, for counts: more is darker */
+  --seq-track: #cce3fd;
+  --seq-1: #b6d5f8;
+  --seq-2: #6aabf1;
+  --seq-3: #1b64be;
+  --seq-1-ink: #191919;
+  --seq-2-ink: #0b0b0b;
+  --seq-3-ink: #ffffff;
+
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --radius: 10px;
+  --gutter: 16px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+
+    --page: #0b0b0b;
+    --surface: #191919;
+    --ink: #efefef;
+    --ink-2: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --border: rgba(255, 255, 255, 0.1);
+    --wash: rgba(255, 255, 255, 0.05);
+    --link: #84b9f3;
+    --focus: #6aabf1;
+    --warn-bg: #33290a;
+    --warn-ink: #f3dc9a;
+    --scroll-shadow: rgba(255, 255, 255, 0.28);
+
+    /* The same hues, stepped for the dark surface */
+    --viz-blue: #338ced;
+    --viz-orange: #e76624;
+    --viz-aqua: #00a888;
+    --viz-yellow: #d28e05;
+    --viz-magenta: #e24d8b;
+    --viz-green: #0aac23;
+    --viz-violet: #9887ef;
+    --viz-red: #eb6263;
+    --viz-grey: #9c9c9c;
+    --viz-other: #5c5c5c;
+
+    /* More is lighter on a dark surface */
+    --seq-track: #0e3d7e;
+    --seq-1: #0f4a96;
+    --seq-2: #2370cd;
+    --seq-3: #84b9f3;
+    --seq-1-ink: #ffffff;
+    --seq-2-ink: #ffffff;
+    --seq-3-ink: #0b0b0b;
+  }
+}
+
+/* -- Base ---------------------------------------------------------------------------------- */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scroll-padding-top: 72px;
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 16px/1.55 var(--font);
+  overflow-wrap: break-word;
+}
+
+a {
+  color: var(--link);
+  text-underline-offset: 2px;
+}
+
+a:hover {
+  text-decoration-thickness: 2px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+h1,
+h2,
+h3 {
+  line-height: 1.2;
+  margin: 0;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+h1 {
+  font-size: clamp(1.6rem, 1.1rem + 2.2vw, 2.4rem);
+}
+
+h2 {
+  font-size: 1.35rem;
+}
+
+h3 {
+  font-size: 1.05rem;
+}
+
+p {
+  margin: 0;
+}
+
+code,
+.mono {
+  font-family: var(--mono);
+  font-size: 0.9em;
+}
+
+.muted {
+  color: var(--ink-2);
+}
+
+.small {
+  font-size: 0.875rem;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* -- Layout -------------------------------------------------------------------------------- */
+
+.wrap {
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 0 var(--gutter);
+}
+
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: color-mix(in srgb, var(--page) 88%, transparent);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border);
+}
+
+.site-header .wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 20px;
+  min-height: 52px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.brand {
+  font-weight: 650;
+  color: var(--ink);
+  text-decoration: none;
+  margin-right: auto;
+}
+
+.site-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  font-size: 0.925rem;
+}
+
+.site-nav a {
+  color: var(--ink-2);
+  text-decoration: none;
+}
+
+.site-nav a:hover,
+.site-nav a[aria-current="page"] {
+  color: var(--ink);
+  text-decoration: underline;
+}
+
+main {
+  padding: 36px 0 64px;
+}
+
+main > .wrap > * + * {
+  margin-top: 44px;
+}
+
+.hero > * + * {
+  margin-top: 14px;
+}
+
+.eyebrow {
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+
+.lead {
+  font-size: 1.1rem;
+  max-width: 68ch;
+}
+
+.prose > * + * {
+  margin-top: 12px;
+}
+
+.prose {
+  max-width: 72ch;
+}
+
+.prose ul {
+  margin: 12px 0 0;
+  padding-left: 1.2em;
+}
+
+.prose li + li {
+  margin-top: 6px;
+}
+
+/* A column of blocks with one gap between them, whatever they are */
+section,
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+section > *,
+.stack > * {
+  margin: 0;
+  min-width: 0;
+}
+
+section > h2 + p {
+  margin-top: -6px;
+  max-width: 72ch;
+  color: var(--ink-2);
+}
+
+.site-footer {
+  border-top: 1px solid var(--border);
+  padding: 24px 0 40px;
+  font-size: 0.875rem;
+  color: var(--ink-2);
+}
+
+.site-footer .wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+}
+
+/* -- Cards, notes -------------------------------------------------------------------------- */
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  margin: 0;
+  min-width: 0;
+}
+
+.card > * + * {
+  margin-top: 12px;
+}
+
+.card-title {
+  font-weight: 650;
+  font-size: 1rem;
+}
+
+.card-sub {
+  color: var(--ink-2);
+  font-size: 0.875rem;
+  margin-top: 2px;
+}
+
+.note {
+  color: var(--ink-2);
+  font-size: 0.875rem;
+  max-width: 78ch;
+}
+
+.banner {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+  font-size: 0.925rem;
+}
+
+.banner ul {
+  margin: 6px 0 0;
+  padding-left: 1.2em;
+}
+
+.empty {
+  border: 1px dashed var(--axis);
+  border-radius: var(--radius);
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--ink-2);
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+  gap: 16px;
+}
+
+.grid-3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 16px;
+}
+
+/* -- Stat tiles ---------------------------------------------------------------------------- */
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 16px;
+}
+
+.tile-label {
+  color: var(--ink-2);
+  font-size: 0.875rem;
+}
+
+.tile-value {
+  font-size: 2rem;
+  font-weight: 650;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  margin-top: 6px;
+}
+
+.tile-detail {
+  color: var(--ink-2);
+  font-size: 0.875rem;
+  margin-top: 6px;
+}
+
+/* -- Controls ------------------------------------------------------------------------------ */
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px 20px;
+}
+
+.control {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.8rem;
+  color: var(--ink-2);
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.control legend {
+  padding: 0;
+  margin-bottom: 4px;
+}
+
+select,
+button {
+  font: inherit;
+  color: var(--ink);
+}
+
+select {
+  appearance: none;
+  background: var(--surface)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5l5-5' fill='none' stroke='%23808080' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    no-repeat right 10px center;
+  border: 1px solid var(--axis);
+  border-radius: 8px;
+  padding: 7px 30px 7px 10px;
+  font-size: 0.925rem;
+  max-width: 100%;
+  min-height: 36px;
+}
+
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--axis);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.segmented label {
+  position: relative;
+  font-size: 0.925rem;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.segmented label + label {
+  border-left: 1px solid var(--axis);
+}
+
+.segmented input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+.segmented span {
+  display: block;
+  padding: 6px 12px;
+  min-height: 34px;
+}
+
+.segmented input:checked + span {
+  background: var(--ink);
+  color: var(--surface);
+}
+
+.segmented input:focus-visible + span {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.button {
+  background: var(--surface);
+  border: 1px solid var(--axis);
+  border-radius: 8px;
+  padding: 6px 12px;
+  min-height: 36px;
+  font-size: 0.925rem;
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  background: var(--wash);
+}
+
+.button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.linklike {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  text-align: left;
+}
+
+/* Below the underscores of a world's ID, which an underline at the baseline would hide */
+.linklike.mono {
+  text-decoration-thickness: 1px;
+  text-underline-offset: 5px;
+}
+
+/* -- Charts -------------------------------------------------------------------------------- */
+
+.chart {
+  width: 100%;
+  min-height: 40px;
+}
+
+.chart .vega-embed,
+.chart svg {
+  display: block;
+  max-width: 100%;
+}
+
+.chart.is-stale {
+  opacity: 0.5;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  font-size: 0.875rem;
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: none;
+  color: var(--ink);
+  min-height: 28px;
+  text-align: left;
+}
+
+button.legend-item {
+  cursor: pointer;
+  border-color: var(--border);
+}
+
+button.legend-item:hover {
+  background: var(--wash);
+}
+
+button.legend-item[aria-pressed="false"] {
+  color: var(--ink-2);
+  text-decoration: line-through;
+}
+
+button.legend-item[aria-pressed="false"] .key {
+  opacity: 0.3;
+}
+
+.key {
+  flex: none;
+  display: block;
+}
+
+.tip {
+  position: fixed;
+  z-index: 50;
+  pointer-events: none;
+  max-width: min(400px, calc(100vw - 24px));
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+  padding: 8px 10px;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+.tip[hidden] {
+  display: none;
+}
+
+.tip-title {
+  color: var(--ink-2);
+  margin-bottom: 4px;
+}
+
+.tip-row {
+  display: grid;
+  grid-template-columns: 28px auto 1fr;
+  align-items: center;
+  gap: 8px;
+}
+
+.tip-value {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tip-name {
+  color: var(--ink-2);
+}
+
+.tip-note {
+  margin-top: 6px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+/* -- Tables -------------------------------------------------------------------------------- */
+
+.table-wrap {
+  position: relative; /* contains what is positioned inside a cell, so that it scrolls with it */
+  overflow-x: auto;
+  /* A shadow at an edge beyond which the table goes on: the hint that it scrolls sideways.
+     The two covers move with the content and hide the shadow of an edge that is reached */
+  background:
+    linear-gradient(to right, var(--surface) 40%, transparent) left / 36px 100% no-repeat local,
+    linear-gradient(to left, var(--surface) 40%, transparent) right / 36px 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, var(--scroll-shadow), transparent) left / 12px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, var(--scroll-shadow), transparent) right / 12px 100% no-repeat scroll;
+  -webkit-overflow-scrolling: touch;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+caption {
+  text-align: left;
+  color: var(--ink-2);
+  padding-bottom: 8px;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--grid);
+  vertical-align: middle;
+}
+
+thead th {
+  color: var(--ink-2);
+  font-weight: 500;
+  white-space: nowrap;
+  border-bottom-color: var(--axis);
+}
+
+tbody th {
+  font-weight: 500;
+  min-width: 7.5em;
+}
+
+td.num,
+th.num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+tr.group-start > * {
+  border-top: 1px solid var(--axis);
+}
+
+tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.arm-id {
+  display: block;
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 0.8em;
+}
+
+details > summary {
+  cursor: pointer;
+  color: var(--link);
+  font-size: 0.875rem;
+  width: fit-content;
+}
+
+details[open] > summary {
+  margin-bottom: 10px;
+}
+
+/* A pass rate: the bar is ours, the line its interval, the triangle the paper's value */
+.meter {
+  position: relative;
+  width: 100%;
+  min-width: 120px;
+  height: 10px;
+  margin: 8px 0;
+  border-radius: 5px;
+  background: var(--seq-track);
+}
+
+.meter-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 5px;
+  background: var(--viz-blue);
+}
+
+.meter-ci {
+  position: absolute;
+  top: 4px;
+  height: 2px;
+  background: var(--ink);
+}
+
+.meter-ci::before,
+.meter-ci::after {
+  content: "";
+  position: absolute;
+  top: -3px;
+  width: 2px;
+  height: 8px;
+  background: var(--ink);
+}
+
+.meter-ci::before {
+  left: 0;
+}
+
+.meter-ci::after {
+  right: 0;
+}
+
+.meter-paper {
+  position: absolute;
+  top: -8px;
+  width: 0;
+  height: 0;
+  margin-left: -5px;
+  border: 5px solid transparent;
+  border-top: 7px solid var(--ink);
+  border-bottom: 0;
+}
+
+.meter-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  align-items: center;
+}
+
+.meter-key > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.meter-key .meter {
+  width: 44px;
+  min-width: 44px;
+  margin: 0;
+}
+
+/* Seeds passed, per world and arm: a count on the sequential ramp, always with its number */
+table.pass-grid {
+  width: auto;
+  min-width: min(100%, 420px);
+}
+
+.pass-grid .cell {
+  text-align: center;
+  padding: 4px 10px;
+}
+
+.pass-grid thead .cell {
+  padding-top: 7px;
+  padding-bottom: 7px;
+  white-space: normal;
+}
+
+.pass-grid tbody th {
+  padding-top: 4px;
+  padding-bottom: 9px;
+}
+
+.pass-grid .count {
+  display: inline-block;
+  min-width: 44px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  color: var(--ink-2);
+}
+
+.count[data-level="1"] {
+  background: var(--seq-1);
+  color: var(--seq-1-ink);
+}
+
+.count[data-level="2"] {
+  background: var(--seq-2);
+  color: var(--seq-2-ink);
+}
+
+.count[data-level="3"] {
+  background: var(--seq-3);
+  color: var(--seq-3-ink);
+}
+
+.pass-grid tr[aria-selected="true"] > th {
+  box-shadow: inset 3px 0 0 var(--ink);
+}
+
+.scale-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* -- Definition lists (provenance) --------------------------------------------------------- */
+
+.facts {
+  display: grid;
+  grid-template-columns: minmax(120px, max-content) 1fr;
+  gap: 6px 20px;
+  margin: 0;
+  font-size: 0.925rem;
+}
+
+.facts dt {
+  color: var(--ink-2);
+}
+
+.facts dd {
+  margin: 0;
+  min-width: 0;
+}
+
+@media (max-width: 520px) {
+  .facts {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  .facts dd {
+    margin-bottom: 8px;
+  }
+}
+
+.snapshot-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.snapshot-list a {
+  font-weight: 650;
+}
+
+.snapshot-list .card > * + * {
+  margin-top: 4px;
+}
+
+.tag {
+  display: inline-block;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--axis);
+  color: var(--ink-2);
+  margin-left: 8px;
+  vertical-align: 2px;
+}
+
+@media print {
+  .site-header {
+    position: static;
+  }
+
+  .controls,
+  .tip {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
