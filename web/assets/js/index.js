@@ -6,7 +6,7 @@
 import { loadIndex, loadSnapshot } from "./data.js";
 import { add, clear, el, fill } from "./dom.js";
 import * as fmt from "./format.js";
-import { coverage, fig2aCard, storyboardOf, warnings } from "./sections.js";
+import { constantsOf, coverage, fig2aCard, storyboardOf, warnings } from "./sections.js";
 
 const HEADLINE_ARM = "hybrid"; // the paper's primary arm
 
@@ -118,6 +118,7 @@ async function main() {
     headline(snapshot),
     ...(fig2aCard(snapshot) ?? []),
     boardSlot,
+    ...(constantsOf(snapshot) ?? []),
     el(
       "p",
       {},
@@ -127,8 +128,7 @@ async function main() {
   );
   if (board) {
     try {
-      const nodes = await storyboardOf(snapshot, board.world, board.seed);
-      if (nodes) add(boardSlot, ...nodes.filter(Boolean));
+      add(boardSlot, await storyboardOf(snapshot, board.world, board.seed));
     } catch {
       // The storyboard is an extra here: the snapshot's page says what is missing
     }

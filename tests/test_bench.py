@@ -1,3 +1,4 @@
+import textwrap
 from typing import Any
 
 import numpy as np
@@ -14,7 +15,9 @@ from mda.bench import (
     from_unit,
     list_worlds,
     to_unit,
+    true_law,
 )
+from mda.library import SEED_BY_WORLD
 from mda.metrics import rmsle
 
 LO, HI = BOUNDS[:, 0], BOUNDS[:, 1]
@@ -106,3 +109,30 @@ def test_ground_truth_law_scores_zero(domain):
     assert rmsle(y_pred=y_pred, y_true=world.truth(X)) == pytest.approx(
         upstream["rmsle"], abs=1e-12
     )
+
+
+@pytest.mark.parametrize("domain", canonical_worlds())
+def test_true_law_of_a_canonical_world_is_its_rate_with_the_constants_of_its_seed(domain):
+    law = true_law(domain)
+    world = World(WorldSpec(domain))
+    assert law.constants is not None
+    assert set(law.constants) == {p.name for p in SEED_BY_WORLD[domain].params}
+    body = textwrap.indent(law.text, "    ")
+    namespace: dict[str, Any] = {"np": np}
+    exec(f"def law_fn(C_A, C_I, C_B, C_P, Enz, T, pH):\n{body}", namespace)
+    X = world.heldout(seed=0, n=20)
+    y = np.array([namespace["law_fn"](*row) for row in X.tolist()], dtype=float)
+    assert np.allclose(y, world.truth(X), rtol=1e-12)
+
+
+def test_true_law_outside_the_canonical_worlds_names_no_constants():
+    others = [d for d in list_worlds() if d not in canonical_worlds()]
+    assert len(others) == 48
+    for domain in others:
+        law = true_law(domain)
+        assert law.constants is None
+        lines = law.text.splitlines()
+        assert lines[-1].startswith("return "), domain
+        assert not any(
+            line.startswith(("def ", "import ")) or line != line.strip() for line in lines
+        )

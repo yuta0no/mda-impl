@@ -107,3 +107,28 @@ class World:
             else:
                 ret.append(rng.uniform(lo, hi, n))
         return np.stack(ret, axis=1)
+
+
+@dataclass(frozen=True)
+class TrueLaw:
+    """A world's true rate law, as the benchmark gives it."""
+
+    text: str  # the body of the benchmark's ground-truth function, its constants written in
+    # The law's constants by name. None for a world outside the canonical nine: the benchmark
+    # holds such a world's constants with others that its law does not use
+    constants: dict[str, float] | None
+
+
+def true_law(world: str) -> TrueLaw:
+    """The true law of `world` under the paper's setting (`DIFFICULTY`, `LAW_VERSION`).
+
+    The rate that `World.truth` returns is this law's; an observation is that rate times the
+    benchmark's small background effect of temperature and pH, with noise.
+    """
+    oracle = World(WorldSpec(world)).oracle
+    lines = oracle.get_ground_truth_law_str().splitlines()[1:]  # without the `def` line
+    body = [
+        line.strip() for line in lines if line.strip() and not line.strip().startswith("import ")
+    ]
+    constants = dict(oracle._law_params) if world in canonical_worlds() else None
+    return TrueLaw("\n".join(body), constants)

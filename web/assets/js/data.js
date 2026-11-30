@@ -76,6 +76,9 @@ export async function loadSnapshot(entry) {
       aggregates.cohorts.fig2a ? rows(aggregates.cohorts.fig2a.members).map((m) => cellKey(m.world, m.seed)) : [],
     ),
     figures: rows(aggregates.figures),
+    // The fitted constants of the true form (spec D30). A snapshot written before they were
+    // published has none, and the pages then leave their parts out
+    constants: aggregates.constants ? rows(aggregates.constants, ["median", "p90", "max"]) : [],
     passBudgets: passes.budgets,
     passes: rows(passes.passes),
     paper: paper.paper,
@@ -83,15 +86,29 @@ export async function loadSnapshot(entry) {
   };
 }
 
-/** One world's file: each arm's nMSLE and pass per seed and budget, and its storyboards. */
+/**
+ * One world's file: each arm's nMSLE and pass per seed and budget, its storyboards, its true law
+ * (`truth`) and the laws the agent held with their fitted constants (`fits`). The last two are
+ * null in a snapshot written before they were published.
+ */
 export async function loadWorld(snapshot, world) {
   if (!snapshot.worlds.some((w) => w.world === world)) {
     throw new Error(`the snapshot ${snapshot.name} has no world ${world}`);
   }
   const content = await getJSON(`${snapshot.base}/data/worlds/${world}.json`);
   const board = content.storyboard;
+  const { truth, fits } = content;
   return {
     world,
+    truth: truth ? { law: truth.law, constants: truth.constants && rows(truth.constants) } : null,
+    fits: fits
+      ? {
+          arm: fits.arm,
+          laws: rows(fits.laws, ["weight"]),
+          constants: rows(fits.constants, ["value"]),
+          errors: rows(fits.errors, ["true", "fitted", "error", "weight"]),
+        }
+      : null,
     curves: rows(content.curves, ["nmsle"]),
     storyboard: board && {
       arm: board.arm,
