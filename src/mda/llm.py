@@ -7,9 +7,10 @@ one request and returns a `Reply`; the base class adds what every provider share
 - a JSONL transcript with one line per call, cache hits included;
 - running totals of token usage and cost.
 
-`ClaudeLLM` is the backend used in the experiments, and `make_llm` builds the client of a config's
-provider: the one place where a provider becomes a client. `FakeLLM` returns scripted replies and
-is what tests use: no test calls a real API.
+`ClaudeLLM` is the backend used in the experiments, and `VLLM` is a model served locally by vLLM,
+for comparing models of different ability. `make_llm` builds the client of a config's provider:
+the one place where a provider becomes a client. `FakeLLM` returns scripted replies and is what
+tests use: no test calls a real API.
 """
 
 import hashlib
@@ -27,13 +28,16 @@ from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, ClassVar, assert_never
+from typing import Any, ClassVar, assert_never, get_args
 
 import anthropic
+import openai
 from anthropic.types import Message, OutputConfigParam
 from anthropic.types.message_create_params import MessageCreateParamsNonStreaming
+from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
+from openai.types.chat.completion_create_params import CompletionCreateParamsNonStreaming
 
-from mda.config import DEFAULTS, ClaudeEffort, MDAConfig
+from mda.config import DEFAULTS, ClaudeEffort, Effort, MDAConfig
 
 type JSONSchema = dict[str, Any]
 
@@ -405,7 +409,7 @@ class ClaudeLLM(LLMClient):
         self,
         model: str = DEFAULTS.llm_model,
         *,
-        effort: ClaudeEffort = DEFAULTS.llm_effort,
+        effort: Effort = DEFAULTS.llm_effort,
         max_tokens: int = DEFAULTS.llm_max_tokens,
         pricing: Pricing | None = None,
         client: anthropic.Anthropic | None = None,
@@ -413,11 +417,17 @@ class ClaudeLLM(LLMClient):
         cache_dir: str | os.PathLike[str] | None = None,
         transcript: str | os.PathLike[str] | None = None,
     ) -> None:
-        """`client` defaults to `anthropic.Anthropic(max_retries=max_retries)`, which reads the
-        API key from the environment; if it finds no credentials, this raises `ValueError` rather
-        than the first request. A client passed in is not checked. `pricing` defaults to the entry
-        for `model` in `PRICING`. Requests are not streamed, so the SDK rejects a `max_tokens`
-        above about 21,000 with a `ValueError` when the request is made."""
+        """`effort` is one of Claude's levels, `ClaudeEffort`: another level of `Effort` raises
+        `ValueError`. `client` defaults to `anthropic.Anthropic(max_retries=max_retries)`, which
+        reads the API key from the environment; if it finds no credentials, this raises
+        `ValueError` rather than the first request. A client passed in is not checked. `pricing`
+        defaults to the entry for `model` in `PRICING`. Requests are not streamed, so the SDK
+        rejects a `max_tokens` above about 21,000 with a `ValueError` when the request is made."""
+        if effort == "none" or effort == "minimal":
+            raise ValueError(
+                f"Claude has no effort level {effort!r}: "
+                f"use one of {get_args(ClaudeEffort.__value__)}"
+            )
         if pricing is None:
             if model not in PRICING:
                 raise ValueError(f"no pricing known for {model!r}; pass `pricing`")
@@ -540,6 +550,132 @@ class ClaudeLLM(LLMClient):
         return result.input_tokens
 
 
+# Where `vllm serve` listens by default. `VLLM_BASE_URL` in the environment names another server
+VLLM_BASE_URL = "http://localhost:8000/v1"
+# Seconds to wait for one reply. A reply arrives whole, and a GPU that generates many replies at
+# once can take several minutes over a long one, so the SDK's 10 minutes would cut some short and
+# send them again
+VLLM_TIMEOUT = 3600.0
+
+
+class VLLM(LLMClient):
+    """A model served by vLLM (`vllm serve`), through its OpenAI-compatible Chat Completions API.
+
+    The server is the one that `VLLM_BASE_URL` in the environment names, by default the one at
+    `http://localhost:8000/v1`, and `VLLM_API_KEY` is its key when it was started with
+    `--api-key`. A request holds the model, the system and user messages, the cap on output
+    tokens, the effort and, when the request has a schema, the structured-output format (D15); an
+    empty system prompt sends no system message. It sets no sampling parameter: the server uses
+    the defaults it was started with, which vLLM reads from the model's `generation_config.json`.
+
+    The effort goes out as `reasoning_effort`, which vLLM hands to the model's chat template, so
+    the model decides which levels exist; "none" turns thinking off. Qwen3.8's template fails the
+    request at a level it lacks, which raises `LLMError`. For a model that thinks, the server
+    needs that model's `--reasoning-parser`, which keeps the thinking out of the reply's text;
+    thinking tokens still count as output tokens and against `max_tokens`. The thinking itself is
+    not kept.
+
+    Calls are free (`FREE`). There is no batch interface and no token count.
+    """
+
+    provider = "vllm"
+
+    def __init__(
+        self,
+        model: str,
+        *,
+        effort: Effort = DEFAULTS.llm_effort,
+        max_tokens: int = DEFAULTS.llm_max_tokens,
+        client: openai.OpenAI | None = None,
+        max_retries: int = DEFAULTS.llm_max_retries,
+        cache_dir: str | os.PathLike[str] | None = None,
+        transcript: str | os.PathLike[str] | None = None,
+    ) -> None:
+        """`model` is the name the server serves the model under: the one given to `vllm serve`,
+        or its `--served-model-name`. `client` defaults to one for the server the environment
+        names, with `max_retries` and a timeout of `VLLM_TIMEOUT` seconds per reply. Building a
+        client sends nothing, so a server that is down, or serves another model, fails the first
+        request."""
+        super().__init__(pricing=FREE, cache_dir=cache_dir, transcript=transcript)
+        self._model = model
+        self.effort: Effort = effort
+        self.max_tokens = max_tokens
+        if client is None:
+            client = openai.OpenAI(
+                # `or`, so that a variable left empty in `.env` counts as unset
+                base_url=os.environ.get("VLLM_BASE_URL") or VLLM_BASE_URL,
+                # The SDK refuses to be built without a key, and a server without one ignores it
+                api_key=os.environ.get("VLLM_API_KEY") or "EMPTY",
+                max_retries=max_retries,
+                timeout=openai.Timeout(VLLM_TIMEOUT, connect=5.0),
+            )
+        self._client = client
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    def settings(self) -> dict[str, Any]:
+        return {**super().settings(), "effort": self.effort, "max_tokens": self.max_tokens}
+
+    def _params(self, request: Request) -> CompletionCreateParamsNonStreaming:
+        """The Chat Completions parameters of a request."""
+        messages: list[ChatCompletionMessageParam] = []
+        if request.system:
+            messages.append({"role": "system", "content": request.system})
+        messages.append({"role": "user", "content": request.user})
+        params: CompletionCreateParamsNonStreaming = {
+            "model": self._model,
+            "messages": messages,
+            "max_completion_tokens": self.max_tokens,
+            "reasoning_effort": self.effort,
+        }
+        if request.schema is not None:
+            # The format needs a name, which the model never sees
+            params["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "reply", "schema": request.schema},
+            }
+        return params
+
+    def _send(self, request: Request) -> Reply:
+        try:
+            completion = self._client.chat.completions.create(**self._params(request))
+        except openai.APIError as e:
+            raise LLMError(f"vLLM request failed: {e}") from e
+        return self._reply(completion)
+
+    def _reply(self, completion: ChatCompletion) -> Reply:
+        """The `Reply` of a Chat Completions response."""
+        choice = completion.choices[0]
+        # vLLM has no refusal of its own: a model that declines says so in its text
+        stop_reason, stop_detail = StopReason.OTHER, choice.finish_reason
+        if choice.finish_reason == "stop":
+            stop_reason, stop_detail = StopReason.END_TURN, None
+        elif choice.finish_reason == "length":
+            stop_reason, stop_detail = StopReason.MAX_TOKENS, None
+        u = completion.usage
+        usage = Usage()  # vLLM counts the tokens of every reply; the SDK's type allows none
+        if u is not None:
+            # The cached tokens are part of the prompt total; `Usage` keeps them apart
+            details = u.prompt_tokens_details
+            cached = (details.cached_tokens or 0) if details is not None else 0
+            usage = Usage(
+                input_tokens=u.prompt_tokens - cached,
+                output_tokens=u.completion_tokens,
+                cache_read_tokens=cached,
+            )
+        return Reply(
+            # Only the answer. The text is null when the output ran out during the thinking
+            text=choice.message.content or "",
+            stop_reason=stop_reason,
+            usage=usage,
+            model=completion.model,
+            request_id=completion.id,
+            stop_detail=stop_detail,
+        )
+
+
 def make_llm(
     config: MDAConfig,
     *,
@@ -548,13 +684,23 @@ def make_llm(
 ) -> LLMClient:
     """The client of `config.llm_provider`, with the config's `llm_*` settings (spec §9).
 
-    `cache_dir` and `transcript` are passed to the client (D17). The client reads its API key
-    from the environment when it is built, and raises `ValueError` if there is none. It sends
-    nothing until it is called.
+    `cache_dir` and `transcript` are passed to the client (D17). The client reads its API key, or
+    the address of its server, from the environment when it is built. Building it raises
+    `ValueError` for what the provider cannot serve: Claude without an API key, a Claude model
+    without pricing, or an effort level Claude lacks. It sends nothing until it is called.
     """
     match config.llm_provider:
         case "anthropic":
             return ClaudeLLM(
+                config.llm_model,
+                effort=config.llm_effort,
+                max_tokens=config.llm_max_tokens,
+                max_retries=config.llm_max_retries,
+                cache_dir=cache_dir,
+                transcript=transcript,
+            )
+        case "vllm":
+            return VLLM(
                 config.llm_model,
                 effort=config.llm_effort,
                 max_tokens=config.llm_max_tokens,
