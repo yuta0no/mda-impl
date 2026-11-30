@@ -90,7 +90,7 @@ The arm is published in the snapshot `fixed-library` of the results site, in `we
 uv run mda-impl report --format png,pdf --out reports/fixed-library --site web/results/fixed-library --title "Figs. 2, 6 and 7: the baselines, the fixed library and random design"
 ```
 
-- **On the site.** <https://yuta0no.github.io/mda-impl/snapshot.html?s=fixed-library>, once the snapshot is in `main`. It is then the newest, so the front page draws its results from it.
+- **On the site.** <https://yuta0no.github.io/mda-impl/snapshot.html?s=fixed-library>, The front page draws its results from the newest snapshot, which was this one until [`fixed-random`](../fixed-random/README.md) ("Outputs").
 - **What it holds.** 69 files, 3.0 MB: everything of the snapshot `random-design`, with the same numbers, and this arm. New are Fig. 6 with its four contrasts at $B = 15$, the arm's pass rates, each cell's curve, and the error of its fitted constants. The contrasts at the other budgets are on this page alone.
 - **Fig. 7 has this arm in one panel.** The fixed library is also a backend of Fig. 7, and its random-design twin has not run, so the arm is drawn among the CMA-ES designs and has no curve among the random ones. The cohort of Fig. 7 is the same 160 cells as before, and its ratio is unchanged.
 - **Code.** The report was run at `ad0def7` with a clean tree.

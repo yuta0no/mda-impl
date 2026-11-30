@@ -12,7 +12,7 @@ For the ChemBench experiment, *conservative estimate* of API cost is <$100 if we
 | LLM-AutoSciLab | 18 on average, over five runs | $15, and about 30 CPU-hours for PySR | **$4.03**, and about 40 CPU-hours |
 | Total | | about $50 | **$30.47** |
 
-The four arms of Fig. 2a are measured, on 2026-11-29 and 30; the sections below say where each estimate was off. The controls of Figs. 6 and 7 are not estimated here. One of them has run: the hybrid arm with random designs cost **\$1.29** for 716 calls on the 171 cells, 4.2 calls per cell ([experiments/hybrid-random](../experiments/hybrid-random/README.md)), which brings the API cost so far to \$31.76. The fixed-library arm has run as well and makes no LLM call ([experiments/fixed](../experiments/fixed/README.md)).
+The four arms of Fig. 2a are measured, on 2026-11-29 and 30; the sections below say where each estimate was off. The controls of Figs. 6 and 7 are not estimated here. One of them has run: the hybrid arm with random designs cost **\$1.29** for 716 calls on the 171 cells, 4.2 calls per cell ([experiments/hybrid-random](../experiments/hybrid-random/README.md)), which brings the API cost so far to \$31.76. The fixed-library arm and its random-design twin have run as well and make no LLM call ([experiments/fixed](../experiments/fixed/README.md), [experiments/fixed-random](../experiments/fixed-random/README.md)).
 
 
 The hybrid arm's pilot (6 cells, 2026-11-29, [experiments/pilot-hybrid](../experiments/pilot-hybrid/README.md)) measured \$0.055 for 30 calls: about 3,000 input and 3,100 output tokens per call, not the 2,000 and 10,000 assumed below, and no unusable reply. Projected to 171 cells that is about \$2, with a ceiling of about \$7.5 if every cell made all 23 calls.

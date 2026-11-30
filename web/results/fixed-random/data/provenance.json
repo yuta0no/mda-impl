@@ -1,0 +1,368 @@
+{
+ "schema": 1,
+ "name": "fixed-random",
+ "title": "Figs. 2, 6 and 7: the baselines, and both libraries under both designs",
+ "date": "2026-11-30T16:18:35+00:00",
+ "code": {
+  "sha": "3230db65bdb43fc555733c23386c1e021063ac44",
+  "dirty": false
+ },
+ "grid": {
+  "worlds": {
+   "fields": ["world", "kind"],
+   "rows": [
+    ["c0_michaelis_menten", "canonical"],
+    ["c10_mm_competitive_arrhenius", "compound"],
+    ["c12_mm_uncompetitive_arrhenius", "compound"],
+    ["c14_mm_noncompetitive_arrhenius", "compound"],
+    ["c16_mm_product_arrhenius", "compound"],
+    ["c1_competitive_inhibition", "canonical"],
+    ["c23_pingpong_arrhenius", "compound"],
+    ["c25_pingpong_competitive", "compound"],
+    ["c26_pingpong_noncompetitive", "compound"],
+    ["c27_pingpong_competitive_arrhenius", "compound"],
+    ["c29_pingpong_noncompetitive_arrhenius", "compound"],
+    ["c2_product_inhibition", "canonical"],
+    ["c33_hill_competitive", "compound"],
+    ["c34_hill_uncompetitive", "compound"],
+    ["c35_hill_noncompetitive", "compound"],
+    ["c36_hill_product", "compound"],
+    ["c37_hill_arrhenius", "compound"],
+    ["c39_hill_competitive_arrhenius", "compound"],
+    ["c3_arrhenius_temperature", "canonical"],
+    ["c41_hill_noncompetitive_arrhenius", "compound"],
+    ["c46_hill_uncompetitive_arrhenius", "compound"],
+    ["c47_hill_product_arrhenius", "compound"],
+    ["c48_sinh_competitive", "compound"],
+    ["c49_sinh_uncompetitive", "compound"],
+    ["c50_sinh_noncompetitive", "compound"],
+    ["c51_sinh_product", "compound"],
+    ["c52_sinh_arrhenius", "compound"],
+    ["c54_sinh_competitive_arrhenius", "compound"],
+    ["c56_sinh_noncompetitive_arrhenius", "compound"],
+    ["c5_pingpong_bisubstrate", "canonical"],
+    ["c61_sinh_product_arrhenius", "compound"],
+    ["c63_sinh_uncompetitive_arrhenius", "compound"],
+    ["c65_ordered_bi_bi", "compound"],
+    ["c67_allosteric_act", "compound"],
+    ["c68_anticoop_hill", "compound"],
+    ["c69_fractal_kinetics", "compound"],
+    ["c6_uncompetitive_inhibition", "canonical"],
+    ["c70_mixed_inhibition", "compound"],
+    ["c71_coop_inhibition", "compound"],
+    ["c72_monotonic_ph", "compound"],
+    ["c73_metal_activation", "compound"],
+    ["c74_product_activation", "compound"],
+    ["c75_two_substrate_inhibition", "compound"],
+    ["c76_ordered_bi_bi_arrhenius", "compound"],
+    ["c78_allosteric_act_arrhenius", "compound"],
+    ["c79_anticoop_arrhenius", "compound"],
+    ["c7_substrate_inhibition", "canonical"],
+    ["c80_mixed_inh_arrhenius", "compound"],
+    ["c81_coop_inh_arrhenius", "compound"],
+    ["c89_ordered_bi_bi_competitive", "compound"],
+    ["c8_hill_cooperativity", "canonical"],
+    ["c90_ordered_bi_bi_noncomp", "compound"],
+    ["c92_allosteric_act_feedback", "compound"],
+    ["c93_fractal_competitive", "compound"],
+    ["c94_metal_act_competitive", "compound"],
+    ["c98_two_sub_inh_arrhenius", "compound"],
+    ["c9_noncompetitive_inhibition", "canonical"]
+   ]
+  },
+  "seeds": [0, 1, 2],
+  "cells": 171
+ },
+ "settings": {
+  "n_boot": 5000,
+  "level": 0.95,
+  "boot_seed": 0,
+  "ratio": "log-ratio",
+  "interval": "percentile, worlds resampled with replacement (D21)",
+  "fig2a_budgets": [5, 10, 15, 20, 25],
+  "control_budgets": [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+  "pass_budgets": [15, 20, 25],
+  "headline_budget": 15,
+  "storyboard": {
+   "arm": "hybrid",
+   "world": "c10_mm_competitive_arrhenius",
+   "seed": 0
+  },
+  "storyboard_budgets": [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+ },
+ "arms": [
+  {
+   "name": "hybrid",
+   "kind": "run logs",
+   "hash": "95e0b883fd8839e5435a6b1400d4da8dc2794e37ea35dc0d9db7f170578b6b93",
+   "proposer": "llm",
+   "baseline": null,
+   "design": "cma",
+   "source_hash": null,
+   "provider": "anthropic",
+   "model": "claude-haiku-5-5",
+   "cells": {
+    "done": 171,
+    "failed": 0,
+    "missing": 0
+   },
+   "runs": [
+    {
+     "started": "2026-11-29T22:27:07+00:00",
+     "finished": "2026-11-29T22:32:18+00:00",
+     "sha": "41f353b2a4e6d789df78d91645d956bafc6ea85a",
+     "dirty": false
+    },
+    {
+     "started": "2026-11-29T22:42:12+00:00",
+     "finished": "2026-11-29T23:00:18+00:00",
+     "sha": "da35539080878ac5f4ebfa1d9cbf49fc3c2a52a3",
+     "dirty": false
+    }
+   ],
+   "llm": {
+    "calls_sent": 995,
+    "calls_cached": 0,
+    "input_tokens": 3027114,
+    "output_tokens": 3243867,
+    "cache_write_tokens": 0,
+    "cache_read_tokens": 0,
+    "cost_usd": 1.9246449000000005
+   },
+   "batch": null
+  },
+  {
+   "name": "scilab",
+   "kind": "scored laws",
+   "hash": "f7b0ea42feac2bff581a11120cd18e832d440b2a929c7cf5a5a1f210a758667e",
+   "proposer": null,
+   "baseline": "scilab",
+   "design": null,
+   "source_hash": null,
+   "provider": "anthropic",
+   "model": "claude-haiku-5-5",
+   "cells": {
+    "done": 171,
+    "failed": 0,
+    "missing": 0
+   },
+   "runs": [
+    {
+     "started": "2026-11-29T23:50:57+00:00",
+     "finished": "2026-11-30T00:01:07+00:00",
+     "sha": "a62fe3362bc8fdfee3fdad1d16bfdd09204320d4",
+     "dirty": false
+    },
+    {
+     "started": "2026-11-30T00:02:28+00:00",
+     "finished": "2026-11-30T01:52:55+00:00",
+     "sha": "a62fe3362bc8fdfee3fdad1d16bfdd09204320d4",
+     "dirty": false
+    }
+   ],
+   "llm": {
+    "calls_sent": 3080,
+    "calls_cached": 0,
+    "input_tokens": 19447331,
+    "output_tokens": 4164266,
+    "cache_write_tokens": 0,
+    "cache_read_tokens": 0,
+    "cost_usd": 4.026866100000001
+   },
+   "batch": null
+  },
+  {
+   "name": "icl-mda",
+   "kind": "nMSLE curves",
+   "hash": "f307cac7025b800799997167ff1737831c92849bf47cf75ac8d59c7c559d22c3",
+   "proposer": null,
+   "baseline": "icl",
+   "design": "mda",
+   "source_hash": "95e0b883fd8839e5435a6b1400d4da8dc2794e37ea35dc0d9db7f170578b6b93",
+   "provider": "anthropic",
+   "model": "claude-haiku-5-5",
+   "cells": {
+    "done": 171,
+    "failed": 0,
+    "missing": 0
+   },
+   "runs": [
+    {
+     "started": "2026-11-29T23:45:44+00:00",
+     "finished": "2026-11-29T23:48:29+00:00",
+     "sha": "a62fe3362bc8fdfee3fdad1d16bfdd09204320d4",
+     "dirty": false
+    },
+    {
+     "started": "2026-11-29T23:50:56+00:00",
+     "finished": "2026-11-30T00:00:13+00:00",
+     "sha": "a62fe3362bc8fdfee3fdad1d16bfdd09204320d4",
+     "dirty": false
+    }
+   ],
+   "llm": {
+    "calls_sent": 120,
+    "calls_cached": 3933,
+    "input_tokens": 589869,
+    "output_tokens": 432000,
+    "cache_write_tokens": 0,
+    "cache_read_tokens": 0,
+    "cost_usd": 0.2749869
+   },
+   "batch": {
+    "calls_batched": 3933,
+    "calls_failed": 0,
+    "input_tokens": 18754064,
+    "output_tokens": 19476657,
+    "cache_write_tokens": 0,
+    "cache_read_tokens": 0,
+    "cost_usd": 5.8068674499999915
+   }
+  },
+  {
+   "name": "icl-llm",
+   "kind": "nMSLE curves",
+   "hash": "e122d9ec6f069460e6ffe2da409debed80da56ba9fd0de2023359db210c36f51",
+   "proposer": null,
+   "baseline": "icl",
+   "design": "llm",
+   "source_hash": null,
+   "provider": "anthropic",
+   "model": "claude-haiku-5-5",
+   "cells": {
+    "done": 171,
+    "failed": 0,
+    "missing": 0
+   },
+   "runs": [
+    {
+     "started": "2026-11-29T23:45:44+00:00",
+     "finished": "2026-11-30T00:00:10+00:00",
+     "sha": "a62fe3362bc8fdfee3fdad1d16bfdd09204320d4",
+     "dirty": false
+    },
+    {
+     "started": "2026-11-30T00:02:27+00:00",
+     "finished": "2026-11-30T01:43:41+00:00",
+     "sha": "a62fe3362bc8fdfee3fdad1d16bfdd09204320d4",
+     "dirty": false
+    }
+   ],
+   "llm": {
+    "calls_sent": 7852,
+    "calls_cached": 0,
+    "input_tokens": 24294798,
+    "output_tokens": 32025655,
+    "cache_write_tokens": 0,
+    "cache_read_tokens": 0,
+    "cost_usd": 18.4423073
+   },
+   "batch": null
+  },
+  {
+   "name": "fixed",
+   "kind": "run logs",
+   "hash": "6f49bcb1bf5528478d93c5d5e9abf688fc66a83af088fda7695194fbe2266f0b",
+   "proposer": "null",
+   "baseline": null,
+   "design": "cma",
+   "source_hash": null,
+   "provider": "anthropic",
+   "model": "claude-haiku-5-5",
+   "cells": {
+    "done": 171,
+    "failed": 0,
+    "missing": 0
+   },
+   "runs": [
+    {
+     "started": "2026-11-30T14:34:31+00:00",
+     "finished": "2026-11-30T14:34:46+00:00",
+     "sha": "964a25ab7d490fbbaff7ce969df8e4d8af233a7a",
+     "dirty": false
+    },
+    {
+     "started": "2026-11-30T14:35:09+00:00",
+     "finished": "2026-11-30T14:36:28+00:00",
+     "sha": "964a25ab7d490fbbaff7ce969df8e4d8af233a7a",
+     "dirty": false
+    }
+   ],
+   "llm": null,
+   "batch": null
+  },
+  {
+   "name": "hybrid-random",
+   "kind": "run logs",
+   "hash": "955eb0f5455ddb338cd135dbdddf4a14a9902b7c23ee5bce3356210807c436a3",
+   "proposer": "llm",
+   "baseline": null,
+   "design": "random",
+   "source_hash": null,
+   "provider": "anthropic",
+   "model": "claude-haiku-5-5",
+   "cells": {
+    "done": 171,
+    "failed": 0,
+    "missing": 0
+   },
+   "runs": [
+    {
+     "started": "2026-11-30T12:38:38+00:00",
+     "finished": "2026-11-30T12:41:59+00:00",
+     "sha": "66ca5b9e0c0604622415a99ea043bc09e9adc45d",
+     "dirty": false
+    },
+    {
+     "started": "2026-11-30T12:42:31+00:00",
+     "finished": "2026-11-30T12:55:09+00:00",
+     "sha": "66ca5b9e0c0604622415a99ea043bc09e9adc45d",
+     "dirty": false
+    }
+   ],
+   "llm": {
+    "calls_sent": 716,
+    "calls_cached": 0,
+    "input_tokens": 1956213,
+    "output_tokens": 2194271,
+    "cache_write_tokens": 0,
+    "cache_read_tokens": 0,
+    "cost_usd": 1.2927568000000003
+   },
+   "batch": null
+  },
+  {
+   "name": "fixed-random",
+   "kind": "run logs",
+   "hash": "7fc4062ee35d8d881e15c5ce9f3d8e580056b53a5fca7f22ce829867282d7a2a",
+   "proposer": "null",
+   "baseline": null,
+   "design": "random",
+   "source_hash": null,
+   "provider": "anthropic",
+   "model": "claude-haiku-5-5",
+   "cells": {
+    "done": 171,
+    "failed": 0,
+    "missing": 0
+   },
+   "runs": [
+    {
+     "started": "2026-11-30T16:07:38+00:00",
+     "finished": "2026-11-30T16:07:51+00:00",
+     "sha": "f17169bd512d82229595e9e943a7f88bccd3e621",
+     "dirty": false
+    },
+    {
+     "started": "2026-11-30T16:07:54+00:00",
+     "finished": "2026-11-30T16:09:13+00:00",
+     "sha": "f17169bd512d82229595e9e943a7f88bccd3e621",
+     "dirty": false
+    }
+   ],
+   "llm": null,
+   "batch": null
+  }
+ ],
+ "missing_arms": ["smc", "smc-random"]
+}
