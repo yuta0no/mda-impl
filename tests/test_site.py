@@ -1271,6 +1271,20 @@ def test_modules_import_only_files_of_the_site():
         )
 
 
+def test_modules_add_children_through_the_dom_helpers():
+    """The DOM's own `append` writes a null child as the text "null". `add` and `fill` of dom.js
+    leave such a child out, so the other modules add children through them alone."""
+    native = re.compile(r"\.(append|prepend|replaceChildren|replaceWith|after|before)\(")
+    for path in sorted((WEB / "assets" / "js").glob("*.js")):
+        if path.name == "dom.js":
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            found = native.search(line)
+            assert not found, (
+                f"{path.name}:{number} calls the DOM's {found.group(1)}(): use add or fill of dom.js"
+            )
+
+
 def test_third_party_scripts_are_pinned_and_checked():
     """Each is loaded from jsDelivr at an exact version, with its hash (subresource integrity)."""
     seen = set()

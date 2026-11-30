@@ -41,9 +41,23 @@ function append(node, children) {
   }
 }
 
+/**
+ * Add children to `node`, as `el` does: nodes or strings, with a null, undefined or false child
+ * left out. The DOM's own `append` would write such a child as the text "null".
+ */
+export function add(node, ...children) {
+  append(node, children);
+  return node;
+}
+
 export function clear(node) {
   node.replaceChildren();
   return node;
+}
+
+/** Replace the children of `node` with `children`, added as `add` does. */
+export function fill(node, ...children) {
+  return add(clear(node), ...children);
 }
 
 /**
@@ -65,7 +79,7 @@ export function table({ caption, columns, rows, groupBy, className }) {
     for (const c of columns) {
       const cell = c.header ? el("th", { scope: "row" }) : el("td", { class: c.num ? "num" : null });
       append(cell, [c.value(row)]);
-      tr.append(cell);
+      add(tr, cell);
     }
     return tr;
   });
