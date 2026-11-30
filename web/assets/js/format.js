@@ -41,9 +41,10 @@ export function count(n) {
   return n === null || n === undefined ? NO_VALUE : n.toLocaleString("en-GB");
 }
 
+/** A cost in dollars, to the cent whatever its size, so that a column of costs lines up. */
 export function usd(x) {
   if (x === null || x === undefined) return NO_VALUE;
-  return `$${x.toFixed(x < 10 ? 2 : 0)}`;
+  return `$${x.toFixed(2)}`;
 }
 
 /** An ISO 8601 time as a date in UTC: "29 Nov 2026". */
