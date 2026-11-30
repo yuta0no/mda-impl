@@ -2,7 +2,7 @@
 // newest. One page serves every snapshot, so a new one needs no new HTML (blueprint §14).
 // `w` and `seed` open the explorer on a world and on a seed's storyboard.
 
-import { loadIndex, loadSnapshot } from "./data.js";
+import { loadIndex, loadNotes, loadSnapshot } from "./data.js";
 import { el, fill, select } from "./dom.js";
 import * as fmt from "./format.js";
 import {
@@ -11,6 +11,8 @@ import {
   fig2a,
   fig6,
   fig7,
+  llms,
+  notes,
   passGrid,
   passRates,
   provenance,
@@ -86,6 +88,8 @@ async function main() {
     fig2a(snapshot),
     fig6(snapshot),
     fig7(snapshot),
+    llms(snapshot),
+    ...notes(await loadNotes(snapshot.name)),
     constants(snapshot),
     grid,
     explorer,

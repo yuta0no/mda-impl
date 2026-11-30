@@ -74,6 +74,11 @@ FIG7_BACKENDS = (
     ("BIC, fixed library", "fixed", "fixed-random"),
 )
 STORYBOARD = ("hybrid", "c10_mm_competitive_arrhenius", 0)  # (arm, world, seed): Fig. 2b's world
+# The LLM figure, which is not one of the paper's: the hybrid arm on several LLMs, each an arm of
+# its own (blueprint §15). No arm by default, so the figure is drawn only when asked for
+LLM_ARMS: tuple[str, ...] = ()
+LLM_BUDGETS = FIG2A_BUDGETS
+NO_LLM_LABEL = "No LLM (fixed library)"
 
 # The paper's numbers (spec §8), printed next to ours; intervals as (estimate, lower, upper)
 type _Interval = tuple[float, float, float]
@@ -691,6 +696,25 @@ class Series:
     style: Style
 
 
+def llm_label(out_dir: str | os.PathLike[str]) -> str:
+    """The legend label of an arm in the LLM figure: the model its manifest names, without the
+    organisation before a `/`; `NO_LLM_LABEL` for an arm whose proposer makes no call; and the
+    out dir's name when it has no manifest, or one that does not say."""
+    out = Path(out_dir)
+    try:
+        manifest = json.loads((out / "manifest.json").read_text())
+    except (OSError, ValueError):
+        return out.name
+    if not isinstance(manifest, dict):
+        return out.name
+    if manifest.get("proposer") == "null":
+        return NO_LLM_LABEL
+    model = manifest.get("model")
+    if manifest.get("proposer") == "llm" and isinstance(model, str) and model:
+        return model.rsplit("/", 1)[-1]
+    return out.name
+
+
 def styles_for(keys: Sequence[str]) -> dict[str, Style]:
     """The style of each arm or backend: its own when it has one, else a spare in a fixed order."""
     spare = iter(_SPARE_STYLES * (len(keys) // len(_SPARE_STYLES) + 1))
@@ -849,6 +873,14 @@ def plot_fig6(
     return _save(fig, Path(path))
 
 
+def plot_llms(
+    nmsle: Sequence[Series], passes: Sequence[Series], path: str | os.PathLike[str]
+) -> Path:
+    """The LLM figure: nMSLE (left, log scale) and pass rate (right) against the budget, one
+    curve per arm, each the same agent on another LLM. It has the layout of Fig. 6."""
+    return plot_fig6(nmsle, passes, path)
+
+
 def plot_fig7(
     cma: Sequence[Series], random: Sequence[Series], path: str | os.PathLike[str]
 ) -> Path:
@@ -932,6 +964,8 @@ def report(
     fig6: tuple[str, str] = FIG6_ARMS,
     fig7: Sequence[tuple[str, str, str]] = FIG7_BACKENDS,
     control_budgets: Sequence[int] = CONTROL_BUDGETS,
+    llms: Sequence[str] = LLM_ARMS,
+    llm_budgets: Sequence[int] = LLM_BUDGETS,
     storyboard_cell: tuple[str, str, int] | None = STORYBOARD,
     storyboard_budgets: Sequence[int] = STORYBOARD_BUDGETS,
     pass_budgets: Sequence[int] = PASS_BUDGETS,
@@ -950,7 +984,8 @@ def report(
     at which it was evaluated, and a contrast at a budget where one of its two arms was not
     evaluated is left out, with a line too (D23). The text goes to `say` and to
     `<out>/summary.txt`, the numbers to `<out>/summary.json`, the figures to `<out>/fig2a.<fmt>`,
-    `fig2b.<fmt>`, `fig6.<fmt>` and `fig7.<fmt>`. Returns the summary.
+    `fig2b.<fmt>`, `fig6.<fmt>` and `fig7.<fmt>`, and with `llms`, the arms of the LLM figure,
+    to `<out>/llms.<fmt>`. Returns the summary.
 
     Raises `ValueError` when a log cannot be read.
     """
@@ -976,6 +1011,8 @@ def report(
         "fig6": list(fig6),
         "fig7": [list(backend) for backend in fig7],
         "control_budgets": list(control_budgets),
+        "llms": list(llms),
+        "llm_budgets": list(llm_budgets),
         "storyboard": None if storyboard_cell is None else list(storyboard_cell),
         "storyboard_budgets": list(storyboard_budgets),
         "pass_budgets": list(pass_budgets),
@@ -988,7 +1025,7 @@ def report(
     )
 
     # Arms
-    names = [*fig2a, *fig6, *[a for _, *pair in fig7 for a in pair]]
+    names = [*fig2a, *fig6, *[a for _, *pair in fig7 for a in pair], *llms]
     if storyboard_cell is not None:
         names.append(storyboard_cell[0])
     arms: dict[str, ArmLogs] = {}
@@ -1156,6 +1193,12 @@ def report(
         r, arms, fig7, cells, control_budgets, headline_budget, ratio, boot, out, formats
     )
     figures.update(r.summary["fig7"].pop("figures"))
+
+    # The LLM figure, when asked for
+    if llms:
+        r.line("\nLLMs: the hybrid arm per LLM")
+        r.summary["llms"] = _llms(r, arms, llms, cells, llm_budgets, boot, out, formats)
+        figures.update(r.summary["llms"].pop("figures"))
 
     r.summary["figures"] = {k: str(v) for k, v in figures.items()}
     if figures:
@@ -1361,6 +1404,63 @@ def _fig6(
         for fmt in formats:
             result["figures"][f"fig6.{fmt}"] = plot_fig6(
                 nmsle_series, pass_series, out / f"fig6.{fmt}"
+            )
+    return result
+
+
+def _llms(
+    r: _Report,
+    arms: Mapping[str, ArmLogs],
+    names: Sequence[str],
+    cells: list[Cell],
+    budgets: Sequence[int],
+    boot: dict[str, Any],
+    out: Path,
+    formats: Sequence[str],
+) -> dict[str, Any]:
+    """The LLM figure: each arm's nMSLE on the cells where every arm drawn is finite at every
+    budget shown, aggregated as in Fig. 2a, and its pass rate over the whole grid."""
+    result: dict[str, Any] = {"figures": {}, "arms": [], "labels": {}}
+    lacking = [n for n in names if n not in arms]
+    if lacking:
+        r.line(f"  no logs for {', '.join(lacking)}; left out")
+    shown = {n: _shown(r, arms[n], budgets) for n in names if n in arms}
+    present = [n for n in shown if shown[n]]
+    if not present:
+        r.line("  no arm to draw; not drawn")
+        return result
+    group = [arms[n] for n in present]
+    styles = styles_for(present)
+    labels = {n: llm_label(arms[n].path) for n in present}
+    result["arms"], result["labels"] = present, labels
+    common = cohort(group, cells, budgets)
+    nw = len({w for w, _ in common})
+    result["cells"], result["worlds"] = len(common), nw
+    r.line(
+        f"  nMSLE cohort: {len(common)} of {len(cells)} cells in {nw} worlds, finite in every "
+        "arm drawn at every B at which the arm was evaluated"
+    )
+    worlds = [w for w, _ in cells]
+    nmsle_series, pass_series = [], []
+    for n in present:
+        arm, at = arms[n], shown[n]
+        r.line(f"  {n} ({labels[n]}):")
+        if common:
+            est = aggregate_nmsle(nmsle_values(arm, common, at), [w for w, _ in common], at, **boot)
+            nmsle_series.append(Series(labels[n], est, styles[n]))
+            result[f"nmsle_{n}"] = est.to_dict()
+            r.line("    nMSLE: " + "; ".join(f"B={b} {_ci(est.at(b), '.3g')}" for b in at))
+        if arm.passed is None:
+            r.line("    no passes in its logs")
+            continue
+        pr = aggregate_pass(pass_values(arm, cells, at), worlds, at, **boot)
+        pass_series.append(Series(labels[n], pr, styles[n]))
+        result[f"pass_{n}"] = pr.to_dict()
+        r.line("    pass rate: " + "; ".join(f"B={b} {_pct(pr.at(b))}" for b in at))
+    if nmsle_series or pass_series:
+        for fmt in formats:
+            result["figures"][f"llms.{fmt}"] = plot_llms(
+                nmsle_series, pass_series, out / f"llms.{fmt}"
             )
     return result
 

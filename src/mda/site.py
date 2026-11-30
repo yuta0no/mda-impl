@@ -460,7 +460,8 @@ def _web_label(label: str) -> str:
 
 def _aggregates(s: Mapping[str, Any], figures: Sequence[Sequence[str]]) -> dict[str, Any]:
     """The report's summary as tables: pass rates, the curves of each figure, the paired
-    contrasts, the series' styles and the cohorts."""
+    contrasts, the series' styles and the cohorts. The LLM figure, when the report has one, is
+    the figure `llms`, with a series per arm labelled by its LLM."""
     settings = s["settings"]
     pass_rows = []
     for spec, by_budget in s["pass_rates"].items():
@@ -569,6 +570,23 @@ def _aggregates(s: Mapping[str, Any], figures: Sequence[Sequence[str]]) -> dict[
                 )
         add_series("fig7", list(backends), {})
         cohorts["fig7"] = {"cells": fig7["cells"], "worlds": fig7["worlds"]}
+
+    llms = s.get("llms", {})
+    if llms.get("arms"):
+        for spec in llms["arms"]:
+            arm = _public(spec)
+            for panel in ("nmsle", "pass"):
+                if f"{panel}_{spec}" in llms:
+                    curves += [
+                        ["llms", panel, arm, arm, *row]
+                        for row in _estimate_rows(llms[f"{panel}_{spec}"])
+                    ]
+        add_series(
+            "llms",
+            [_public(arm) for arm in llms["arms"]],
+            {_public(arm): label for arm, label in llms["labels"].items()},
+        )
+        cohorts["llms"] = {"cells": llms["cells"], "worlds": llms["worlds"]}
 
     return {
         "pass_rates": _table(

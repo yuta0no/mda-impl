@@ -51,6 +51,21 @@ export async function loadIndex() {
 }
 
 /**
+ * The hand-written notes of a snapshot, from `results/notes.json`: `[{id, title, paragraphs,
+ * table, points}]`. They are prose about its results, and no number of the report. A snapshot
+ * without notes, or a file that cannot be read, gives none.
+ */
+export async function loadNotes(name) {
+  try {
+    const file = await getJSON(`${RESULTS}/notes.json`);
+    const list = file.notes?.[name];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
  * One snapshot's data, but for its worlds' files, which `loadWorld` fetches when one is shown.
  * `entry` is the snapshot's entry of the index: a name that is not listed is never fetched.
  */
@@ -137,9 +152,9 @@ export function seriesOf(snapshot, figure, key) {
   return snapshot.series.find((s) => s.figure === figure && s.series === key);
 }
 
-/** An arm's label outside a figure: the paper's name for it where it has one, else its name. */
+/** An arm's label outside a figure: the paper's name for it where it has one, else its LLM's, else its name. */
 export function armLabel(snapshot, arm) {
-  for (const figure of ["fig2a", "fig6"]) {
+  for (const figure of ["fig2a", "fig6", "llms"]) {
     const series = seriesOf(snapshot, figure, arm);
     if (series) return series.label;
   }
@@ -148,7 +163,7 @@ export function armLabel(snapshot, arm) {
 
 /** An arm's style outside a figure: that of the first figure it is drawn in, else `fallback`. */
 export function armStyle(snapshot, arm, fallback) {
-  for (const figure of ["fig2a", "fig6"]) {
+  for (const figure of ["fig2a", "fig6", "llms"]) {
     const series = seriesOf(snapshot, figure, arm);
     if (series) return series;
   }

@@ -296,7 +296,8 @@ def _add_report(commands: "argparse._SubParsersAction[argparse.ArgumentParser]")
 
     report = commands.add_parser(
         "report",
-        help="aggregate the arms' run logs: pass rates, contrasts and Figs. 2a, 2b, 6 and 7",
+        help="aggregate the arms' run logs: pass rates, contrasts, Figs. 2a, 2b, 6 and 7 and, "
+        "with --llms, the LLM figure",
         description="Aggregate the run logs of the arms in a runs dir (spec §7) and draw the "
         "figures. An arm is the name of its out dir under --runs, or a path. An arm without logs "
         "is left out of what needs it, with a line saying so.",
@@ -345,6 +346,20 @@ def _add_report(commands: "argparse._SubParsersAction[argparse.ArgumentParser]")
         type=_budgets,
         default=list(a.CONTROL_BUDGETS),
         help="the budgets of Figs. 6 and 7 (default: 3-15)",
+    )
+    report.add_argument(
+        "--llms",
+        type=_names,
+        default=list(a.LLM_ARMS),
+        help="the arms of the LLM figure, which is not one of the paper's: the hybrid arm on "
+        "several LLMs, each an arm of its own, such as hybrid,hybrid-qwen3.5-27b,fixed "
+        "(default: none, and no such figure)",
+    )
+    report.add_argument(
+        "--llm-budgets",
+        type=_budgets,
+        default=list(a.LLM_BUDGETS),
+        help="the budgets of the LLM figure (default: 5,10,15,20,25)",
     )
     report.add_argument(
         "--storyboard",
@@ -435,6 +450,8 @@ def _report(args: argparse.Namespace, command: list[str]) -> int:
         fig6=args.fig6,
         fig7=args.fig7 if args.fig7 is not None else FIG7_BACKENDS,
         control_budgets=args.control_budgets,
+        llms=args.llms,
+        llm_budgets=args.llm_budgets,
         storyboard_cell=args.storyboard,
         storyboard_budgets=args.storyboard_budgets,
         headline_budget=args.budget,

@@ -1,0 +1,5 @@
+{
+  "description": "Hybrid on Qwen3.5-9B, a local model served by vLLM, for the model-size sweep: the hybrid arm with the model in place of Claude and room for 32,000 output tokens. Thinking is on, the model's default; Qwen3.5 has no effort levels, so llm_effort keeps its default",
+  "proposer": "llm",
+  "config": {"llm_provider": "vllm", "llm_model": "Qwen/Qwen3.5-9B", "llm_max_tokens": 32000}
+}

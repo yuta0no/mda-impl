@@ -48,7 +48,7 @@ uv run mda-impl run --arm fixed --worlds c0,c93 --out runs/try --jobs 2  # chose
 
 ### The arms
 
-`configs/` holds four arms: the two pools crossed with the two ways of choosing the next condition.
+`configs/` holds four arms: the two pools crossed with the two ways of choosing the next condition. Three more, `hybrid-qwen3.5-4b`, `hybrid-qwen3.5-9b` and `hybrid-qwen3.5-27b`, are the hybrid arm on a local model each, for a sweep over model size (see [A local model](#a-local-model)).
 
 | Arm | Pool | Next condition | LLM calls |
 | --- | --- | --- | --- |
@@ -77,17 +77,18 @@ uv run mda-impl run --arm hybrid --jobs 24                              # all 17
 With `"llm_provider": "vllm"`, an arm's calls go to a model that [vLLM](https://docs.vllm.ai) serves on your own GPU, at no cost per call. It is there to compare models of different ability. vLLM is not a dependency of this project: install it apart, for example with `uv tool install vllm`.
 
 ```sh
-vllm serve Qwen/Qwen3.8-27B --reasoning-parser qwen3 --host 127.0.0.1             # listens on port 8000
-uv run python tools/llm_check.py call --provider vllm --model Qwen/Qwen3.8-27B   # one real call
-uv run mda-impl run --arm hybrid-qwen --worlds c0,c93 --seeds 0 --jobs 2         # two cells
+vllm serve Qwen/Qwen3.5-27B --reasoning-parser qwen3 --host 127.0.0.1 \
+  --override-generation-config '{"temperature": 1.0, "top_p": 0.95, "top_k": 20}'   # listens on port 8000
+uv run python tools/llm_check.py call --provider vllm --model Qwen/Qwen3.5-27B   # one real call
+uv run mda-impl run --arm hybrid-qwen3.5-27b --worlds c0,c93 --seeds 0 --jobs 2  # two cells
 ```
 
-The arm file is a copy of `configs/hybrid.json`, say `configs/hybrid-qwen.json`, with `"config": {"llm_provider": "vllm", "llm_model": "Qwen/Qwen3.8-27B", "llm_effort": "low"}`. It needs no entry in `PRICING`.
+Such an arm file is a copy of `configs/hybrid.json` that names the provider and the model. The three arms of the model-size sweep, `configs/hybrid-qwen3.5-4b.json`, `hybrid-qwen3.5-9b.json` and `hybrid-qwen3.5-27b.json`, have `"config": {"llm_provider": "vllm", "llm_model": "Qwen/Qwen3.5-27B", "llm_max_tokens": 32000}` with their own model. [experiments/qwen-size-sweep](./experiments/qwen-size-sweep/README.md) has their runs and results. A local model needs no entry in `PRICING`.
 
 - **Server.** `llm_model` is the name the server serves the model under. `VLLM_BASE_URL` in `.env` names a server elsewhere than `http://localhost:8000/v1`, and `VLLM_API_KEY` its key if it was started with one. A model that thinks needs its `--reasoning-parser`, which keeps the thinking out of the reply. A server that is down, or serves another model, fails each call, and so each cell: nothing checks it before the run.
-- **Effort.** `llm_effort` is sent as `reasoning_effort`, and the model decides which levels exist. Qwen3.8 takes `low`, `medium` and `xhigh`, and fails a call at any other level with the server's message. `none` turns thinking off.
-- **Tokens.** Thinking counts against `llm_max_tokens` (16,000), and a reply cut there is unusable. Raise it in the arm file for a model or an effort that thinks at length: unlike Claude's, these requests have no 21,000-token limit.
-- **Sampling.** The client sets no temperature. The server uses its defaults, which vLLM reads from the model's `generation_config.json`.
+- **Effort.** `llm_effort` is sent as `reasoning_effort`, and the model decides which levels exist. Qwen3.8 takes `low`, `medium` and `xhigh`, and fails a call at any other level with the server's message. `none` turns thinking off. Qwen3.5 has no levels: every level but `none` leaves its thinking on.
+- **Tokens.** Thinking counts against `llm_max_tokens` (16,000), and a reply cut there is unusable. Raise it in the arm file for a model or an effort that thinks at length: unlike Claude's, these requests have no 21,000-token limit. The sweep's arms have 32,000: in its runs, 381 of the 5,738 replies were longer than 16,000 tokens, and four were cut at 32,000.
+- **Sampling.** The client sets no temperature. The server uses its defaults, which vLLM reads from the model's `generation_config.json`. Models differ there: of the sweep's three, only Qwen3.5-27B ships one, with temperature 0.6. To sample every model alike, start each server with the same `--override-generation-config`, as above.
 - **Speed.** The server generates the replies of every worker at once, so `--jobs` sets how many it works on together.
 - **Not available.** `tools/llm_check.py count` and `mda-impl icl --batch` need what only the Claude client has: a token count and a batch interface.
 
@@ -133,9 +134,11 @@ uv run mda-impl scilab --arm scilab --worlds c0 --seeds 0 --budgets 5,10 --out r
 uv run mda-impl report                                                 # everything the arms in runs/ allow
 uv run mda-impl report --fig6 fixed-random,fixed --out reports/try     # another pair for Fig. 6
 uv run mda-impl report --storyboard hybrid/c10/0 --storyboard-budgets 3-15
+uv run mda-impl report --llms hybrid,hybrid-qwen3.5-27b,fixed                # also the LLM figure
 ```
 
 - **Output.** `summary.txt`, the lines it prints; `summary.json`, every number with its interval; and the figures `fig2a.png` (nMSLE against B, per arm), `fig2b.png` (the posterior storyboard of one cell), `fig6.png` (`hybrid` against `fixed`: nMSLE and pass rate) and `fig7.png` (CMA-ES against random design, per backend). `--format png,pdf` writes both formats.
+- **The LLM figure.** `--llms ARM,ARM,...` adds `llms.png`, which is not one of the paper's figures: the hybrid arm on several LLMs, each an arm of its own, as nMSLE and pass rate against the budget (`--llm-budgets`, by default 5, 10, 15, 20 and 25). The nMSLE is on the cells where every arm drawn is finite, aggregated as in Fig. 2a. A line is named after the model in its arm's manifest, and an arm that makes no LLM call is `No LLM (fixed library)`. The paper's figures do not change with it. A snapshot of such a report shows the figure in a section of its own.
 - **Numbers.** Pass rates at B = 15, 20 and 25 over all 171 cells, a missing log counting as a failure; the hybrid minus fixed pass rate at B = 15, over all worlds and over the 48 compound ones; paired nMSLE ratios at B = 15, hybrid/fixed and CMA-ES/random; and the paired hybrid/SciLab ratio at B = 20 and 25. The paper's values are printed next to ours where it gives them.
 - **Aggregation.** nMSLE is averaged over the seeds of a world, then geometrically over worlds (Fig. 7: geometrically over cells), on the cells where every arm compared is finite at every budget shown. With the `scilab` arm among them, Fig. 2a's cohort follows the paper's rule, the cells where LLM-AutoSciLab can be evaluated at every budget (115 of its 171); without it, the report says the cohort is not the paper's. Intervals are 95% percentile intervals over 5,000 world-bootstrap replicates; `--n-boot`, `--level` and `--boot-seed` change them, and `--ratio curve-ratio` the paired-ratio estimator. See spec §7, D19 and D21–D24.
 - **Arms.** An arm is the name of its out dir under `--runs`, or a path. The defaults are `--fig2a hybrid,scilab,icl-mda,icl-llm`, `--fig6 hybrid,fixed` and, for Fig. 7, the backends `BIC (fitted τ)=hybrid,hybrid-random`, `SMC=smc,smc-random` and `BIC, fixed library=fixed,fixed-random`; repeat `--fig7 LABEL=CMA,RANDOM` to choose others. Logs that are not `RunLog`s, such as the baselines', are read for their nMSLE: they need `world`, `seed` and, per step, `budget` and `eval.nmsle`. When every step also has `eval.passed`, as in the SciLab logs, the passes are read too.
@@ -151,6 +154,7 @@ python -m http.server -d web                                                    
 
 - **What is written.** `web/results/<name>/data/`, the report's numbers as JSON tables (pass rates, curves, contrasts and cohorts; each cell's nMSLE and pass; the storyboard of every cell of the storyboard's arm; each world's true law, the law the agent holds with its fitted constants, and the error of those constants in the canonical worlds; the paper's numbers; and where it all comes from: code versions, arms, cells done and failed, LLM calls and cost). `web/results/<name>/figs/`, the report's static figures as PNG and PDF. And an entry in `web/results/index.json`, the list of snapshots, newest first. The report itself is written to `--out` as before.
 - **What is not.** Run logs, transcripts, the reply cache, command lines and paths stay out: the site is public.
+- **Notes.** `web/results/notes.json` is written by hand: for a snapshot's name, sections of prose (a title, paragraphs, a table of text and points) that `snapshot.html` shows after the figures. `--site` does not touch it, so the notes survive `--overwrite`.
 - **Snapshots are not rewritten.** `--site` refuses a directory that exists, so that a link to a snapshot keeps showing the same numbers. A rerun of the report goes in a new snapshot; `--overwrite` replaces one that was not published yet.
 - **Publishing.** Commit the snapshot and open a pull request. The site is deployed from `main` by `.github/workflows/pages.yml`, which on a pull request only checks the site (`tests/test_site.py`, and that each JS module parses).
 - **The pages.** `index.html` is the write-up: its prose is in the HTML, and its numbers and figures come from the snapshot that `<body data-snapshot="...">` names, or from the newest when it names none. `snapshot.html?s=<name>` shows any snapshot in full: pass rates, the figures, each world's curves and storyboards, and its provenance. The pages fetch their data, so they need a server: opening the files directly does not work.
