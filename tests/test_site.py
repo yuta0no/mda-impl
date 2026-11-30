@@ -852,7 +852,7 @@ def test_provenance_of_an_arm_is_read_from_its_manifest(published):
         "hash": "a" * 64,
         "proposer": "llm",
         "baseline": None,
-        "design": None,
+        "design": "cma",  # its config's
         "source_hash": None,
         "provider": "anthropic",
         "model": "claude-test-1",
@@ -1000,6 +1000,34 @@ def test_unreadable_manifest_is_refused_with_its_path(tmp_path):
     assert not target.exists() and not list(target.parent.glob(".*"))
 
 
+def test_design_of_an_arm_is_its_config_s_and_a_baseline_s_is_its_own(tmp_path):
+    """Two MDA arms that differ in the design alone must not be published as one description."""
+    runs = make_runs(tmp_path / "runs")
+    done = {f"{w}/s{s}": "done" for w in WORLDS for s in SEEDS}
+    header = {"provider": "anthropic", "model": "claude-test-1"}
+    random = replace(DEFAULTS, design="random").to_dict()
+    write_manifest(
+        runs / "fixed", "b" * 64, [a_run("1" * 40, done)], proposer="null", config=random, **header
+    )
+    # The pipeline of LLM-AutoSciLab chooses its own conditions: its manifest names no design,
+    # and its config, which every manifest holds, is not about it
+    scilab = {"baseline": "scilab", "config": DEFAULTS.to_dict(), "scilab": {}}
+    write_manifest(runs / "scilab", "e" * 64, [a_run("1" * 40, done)], **scilab, **header)
+    summary = make_report(runs, tmp_path / "out")
+    site = write_snapshot(tmp_path / "results" / "designs", summary, now=NOW)
+    design = {a["name"]: a["design"] for a in read(site / "data" / "provenance.json")["arms"]}
+    assert design == {
+        "hybrid": "cma",
+        "fixed": "random",
+        "icl-mda": "mda",  # its own entry, though its config says "cma"
+        "scilab": None,
+        "fixed-random": None,  # no manifest
+    }
+    # A manifest without a config, or with one that is not a table of settings
+    for config in ({}, {"config": None}, {"config": ["random"]}):
+        assert mda.site._design({"proposer": "llm", **config}) is None
+
+
 def test_manifest_of_a_real_grid_gives_the_arm_s_provenance(tmp_path):
     """The manifest as `run_grid` writes it, not as this file's helper does."""
     arm = Arm("quick", "null", replace(DEFAULTS, n_active=0, n_starts=1))
@@ -1023,6 +1051,7 @@ def test_manifest_of_a_real_grid_gives_the_arm_s_provenance(tmp_path):
     (quick,) = read(site / "data" / "provenance.json")["arms"]
     assert quick["hash"] == arm.digest
     assert (quick["proposer"], quick["provider"]) == ("null", DEFAULTS.llm_provider)
+    assert quick["design"] == DEFAULTS.design == "cma"
     assert quick["model"] == DEFAULTS.llm_model
     assert quick["cells"] == {"done": 2, "failed": 0, "missing": 1}
     assert [(r["sha"], r["dirty"]) for r in quick["runs"]] == [(SHA, False)]

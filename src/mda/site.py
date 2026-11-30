@@ -371,6 +371,16 @@ def _code_state(results: Path, checkout: Path | None = None) -> dict[str, Any]:
         return {"sha": None, "dirty": None}
 
 
+def _design(manifest: Mapping[str, Any]) -> Any:
+    """How an arm's conditions were chosen. A baseline names it itself ("mda" or "llm" for ICL, and
+    nothing for LLM-AutoSciLab, whose pipeline chooses them); an MDA arm's is its config's, "cma"
+    or "random" (spec §6). A baseline's manifest holds a config too, which says nothing of it."""
+    if manifest.get("baseline") is not None:
+        return manifest.get("design")
+    config = manifest.get("config")
+    return config.get("design") if isinstance(config, dict) else None
+
+
 def _arm_provenance(arm: ArmLogs, cells: Sequence[Cell]) -> dict[str, Any]:
     """What is published about an arm: its kind, and from its manifest the hash, the LLM, each
     run's code version, and the LLM totals summed over its runs. An out dir without a manifest
@@ -419,7 +429,7 @@ def _arm_provenance(arm: ArmLogs, cells: Sequence[Cell]) -> dict[str, Any]:
         "hash": manifest.get("arm_hash"),
         "proposer": manifest.get("proposer"),
         "baseline": manifest.get("baseline"),
-        "design": manifest.get("design"),
+        "design": _design(manifest),
         "source_hash": source.get("arm_hash") if isinstance(source, dict) else None,
         "provider": manifest.get("provider"),
         "model": manifest.get("model"),

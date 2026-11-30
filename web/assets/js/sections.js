@@ -1189,8 +1189,10 @@ export function warnings(snapshot) {
 function armRole(arm) {
   if (arm.baseline === "icl") return `ICL baseline, ${arm.design === "mda" ? "MDA's designs" : "LLM designs"}`;
   if (arm.baseline === "scilab") return "LLM-AutoSciLab baseline";
-  if (arm.proposer === "llm") return "MDA, LLM-proposed laws";
-  if (arm.proposer === "null") return "MDA, seed library only";
+  // How the arm chose its conditions; a snapshot written before this was recorded has none
+  const designs = { cma: ", CMA-ES designs", random: ", random designs" }[arm.design] ?? "";
+  if (arm.proposer === "llm") return `MDA, LLM-proposed laws${designs}`;
+  if (arm.proposer === "null") return `MDA, seed library only${designs}`;
   return arm.kind;
 }
 
