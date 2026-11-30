@@ -79,4 +79,14 @@ This completes the two-by-two of library and design, which goes beyond M3 (bluep
 
 ## Outputs
 
-The logs and the manifest are in `runs/fixed-random/`, and the report in `reports/fig7-fixed/` (both local, git-ignored). The ratios at budgets other than 15, those of the canonical and the out-of-library cells, and the paired pass differences are from `mda.analysis.paired_ratio` and `pass_difference` on the two out dirs, with the report's settings (5,000 world-bootstrap replicates, seed 0). No snapshot of the site holds this arm yet.
+The logs and the manifest are in `runs/fixed-random/`, and the report in `reports/fig7-fixed/` (both local, git-ignored). The ratios at budgets other than 15, those of the canonical and the out-of-library cells, and the paired pass differences are from `mda.analysis.paired_ratio` and `pass_difference` on the two out dirs, with the report's settings (5,000 world-bootstrap replicates, seed 0).
+
+The arm is published in the snapshot `fixed-random` of the results site, in `web/results/fixed-random/` (blueprint §13, "Publishing"):
+
+```bash
+uv run mda-impl report --format png,pdf --out reports/fixed-random --site web/results/fixed-random --title "Figs. 2, 6 and 7: the baselines, and both libraries under both designs"
+```
+
+- **On the site.** <https://yuta0no.github.io/mda-impl/snapshot.html?s=fixed-random>, once the snapshot is in `main`. It is then the newest, so the front page draws its results from it.
+- **What it holds.** 69 files, 3.2 MB: everything of the snapshot `fixed-library`, with the same numbers, and this arm. New are the fixed library's curve among the random designs of Fig. 7, its ratio at $B = 15$, the arm's pass rates, each cell's curve, and the error of its fitted constants. The ratios at the other budgets and by kind of world are on this page alone.
+- **Code.** The report was run at `3230db6` with a clean tree.
