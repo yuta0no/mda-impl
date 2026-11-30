@@ -11,14 +11,20 @@ from typing import Any, get_args
 
 import anthropic
 import httpx2
+import openai
 import pytest
 from anthropic.types import Message
+from openai.types.chat import ChatCompletion
 
-from mda.config import DEFAULTS, Provider
+from mda.config import DEFAULTS, ClaudeEffort, Effort, Provider
 from mda.hypothesis import HYPOTHESES_SCHEMA, parse_hypotheses
 from mda.llm import (
     FREE,
     PRICING,
+    VLLM,
+    VLLM_BASE_URL,
+    VLLM_TIMEOUT,
+    BatchCall,
     ClaudeLLM,
     FakeLLM,
     LLMClient,
@@ -31,6 +37,7 @@ from mda.llm import (
     StopReason,
     Usage,
     make_llm,
+    run_batch,
 )
 
 HAIKU = PRICING["claude-haiku-5-5"]
@@ -49,7 +56,8 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 class FakeAPI:
-    """Stands in for the Anthropic API behind an `httpx2.MockTransport`, recording each request.
+    """Stands in for a provider's API behind an `httpx2.MockTransport`, recording each request:
+    the Anthropic API for `client`, and a vLLM server for `vllm` below.
 
     Each request takes the next of `responses`; an exception among them is raised, as a network
     failure would be.
@@ -378,6 +386,279 @@ def test_claude_unknown_model_needs_pricing():
     assert llm.pricing == FREE
 
 
+def test_claude_refuses_the_effort_levels_it_lacks():
+    # `Effort` lists every provider's levels. Claude's are `ClaudeEffort`, and the client refuses
+    # each of the others when it is built, before any request
+    levels = get_args(ClaudeEffort.__value__)
+    assert set(levels) < set(get_args(Effort.__value__))
+    for effort in get_args(Effort.__value__):
+        if effort in levels:
+            assert claude(FakeAPI(), effort=effort).effort == effort
+        else:
+            with pytest.raises(ValueError, match=f"Claude has no effort level '{effort}'"):
+                claude(FakeAPI(), effort=effort)
+
+
+# --- VLLM, against a fake vLLM server -------------------------------------------------------------
+
+SERVED = "Qwen/Qwen3.8-27B"  # the name the fake server serves its model under
+
+
+def completion(
+    content: str | None = REPLY_JSON,
+    finish_reason: str | None = "stop",
+    usage: dict[str, Any] | None = None,
+    reasoning: str | None = None,
+    validate: bool = True,
+) -> httpx2.Response:
+    """A Chat Completions reply with the fields a vLLM 0.34 server sent for Qwen3.8-27B, its own
+    beside OpenAI's."""
+    body = {
+        "id": "chatcmpl-test",
+        "object": "chat.completion",
+        "created": 1796039780,
+        "model": SERVED,
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": content,
+                    "refusal": None,
+                    "audio": None,
+                    "function_call": None,
+                    "reasoning": reasoning,
+                },
+                "logprobs": None,
+                "finish_reason": finish_reason,
+                "stop_reason": None,
+                "token_ids": None,
+                "routed_experts": None,
+                "weight_versions": None,
+            }
+        ],
+        "service_tier": None,
+        "system_fingerprint": "vllm-0.34.0-961c4319",
+        "usage": usage
+        or {
+            "prompt_tokens": 1000,
+            "total_tokens": 3000,
+            "completion_tokens": 2000,
+            "completion_tokens_details": {"reasoning_tokens": 1500},
+        },
+        "prompt_logprobs": None,
+        "prompt_token_ids": None,
+        "prompt_text": None,
+        "kv_transfer_params": None,
+        "ec_transfer_params": None,
+        "metrics": None,
+    }
+    # As for `message`: a hand-written reply is checked against the SDK's own response type. A
+    # finish reason of vLLM's own, which that type does not list, has to skip the check
+    if validate:
+        ChatCompletion.model_validate(body, strict=True)
+    return httpx2.Response(200, json=body)
+
+
+def vllm(api: FakeAPI, **kwargs: Any) -> VLLM:
+    client = openai.OpenAI(
+        api_key="test-key",
+        base_url="http://vllm.test/v1",  # fixed, as for the fake Anthropic API
+        max_retries=0,
+        http_client=openai.DefaultHttpxClient(transport=httpx2.MockTransport(api)),
+    )
+    return VLLM(SERVED, client=client, **kwargs)
+
+
+def test_vllm_request_and_reply():
+    usage = {
+        "prompt_tokens": 1000,
+        "total_tokens": 4000,
+        "completion_tokens": 3000,
+        "completion_tokens_details": {"reasoning_tokens": 2500},
+    }
+    api = FakeAPI(completion(usage=usage, reasoning="thinking it over"))
+    llm = vllm(api)
+    reply = llm.complete("system prompt", "user prompt", schema=HYPOTHESES_SCHEMA)
+
+    [sent] = api.requests
+    assert sent["path"] == "/v1/chat/completions"
+    # The whole body, so that nothing else is sent: no sampling parameters, which leaves the
+    # server's defaults in force
+    assert sent["body"] == {
+        "model": SERVED,
+        "messages": [
+            {"role": "system", "content": "system prompt"},
+            {"role": "user", "content": "user prompt"},
+        ],
+        "max_completion_tokens": 16_000,
+        "reasoning_effort": "medium",
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": "reply", "schema": HYPOTHESES_SCHEMA},
+        },
+    }
+
+    # Every field of the reply
+    assert reply == Reply(
+        text=REPLY_JSON,  # the answer alone: the reasoning is not kept
+        stop_reason=StopReason.END_TURN,
+        usage=Usage(input_tokens=1000, output_tokens=3000),  # the output includes the thinking
+        model=SERVED,
+        request_id="chatcmpl-test",  # the ID the server gives the completion
+        stop_detail=None,
+        cost=0.0,
+        cached=False,
+    )
+    assert reply.ok
+
+
+def test_vllm_without_schema_or_system_prompt():
+    api = FakeAPI(completion(), completion())
+    llm = vllm(api, effort="none", max_tokens=8_000)
+    llm.complete("s", "u")
+    llm.complete("", "u")
+    plain, no_system = (sent["body"] for sent in api.requests)
+    assert "response_format" not in plain
+    assert (plain["reasoning_effort"], plain["max_completion_tokens"]) == ("none", 8_000)
+    # An empty system prompt is no system message, not an empty one
+    assert no_system["messages"] == [{"role": "user", "content": "u"}]
+
+
+def test_vllm_usage_keeps_cached_prompt_tokens_apart():
+    # The server counts the cached tokens inside the prompt total (with
+    # `--enable-prompt-tokens-details`), and `Usage` holds the two apart
+    usage = {
+        "prompt_tokens": 100,
+        "total_tokens": 120,
+        "completion_tokens": 20,
+        "prompt_tokens_details": {"cached_tokens": 40},
+    }
+    reply = vllm(FakeAPI(completion(usage=usage))).complete("s", "u")
+    assert reply.usage == Usage(60, 20, cache_read_tokens=40)
+    assert reply.usage.prompt_tokens == 100
+
+
+@pytest.mark.parametrize(("content", "text"), [('{"hypo', '{"hypo'), (None, "")])
+def test_vllm_max_tokens_is_surfaced(content: str | None, text: str):
+    # The text is null when the output ran out during the thinking
+    api = FakeAPI(completion(content=content, finish_reason="length"))
+    reply = vllm(api).complete("s", "u")
+    assert reply.stop_reason is StopReason.MAX_TOKENS
+    assert not reply.ok
+    assert reply.text == text
+
+
+@pytest.mark.parametrize(
+    ("raw", "validate"),
+    # OpenAI's other finish reasons, then one of vLLM's own and a missing one
+    [("tool_calls", True), ("content_filter", True), ("abort", False), (None, False)],
+)
+def test_vllm_other_finish_reason_keeps_the_raw_value(raw: str | None, validate: bool):
+    api = FakeAPI(completion(finish_reason=raw, validate=validate))
+    reply = vllm(api).complete("s", "u")
+    assert (reply.stop_reason, reply.stop_detail, reply.ok) == (StopReason.OTHER, raw, False)
+    assert reply.text == REPLY_JSON
+
+
+def test_vllm_failed_request_raises_llm_error(tmp_path: Path):
+    def error(status: int, kind: str, message: str) -> httpx2.Response:
+        body = {"error": {"message": message, "type": kind, "param": None, "code": status}}
+        return httpx2.Response(status, json=body)
+
+    api = FakeAPI(
+        error(500, "InternalServerError", "boom"),
+        httpx2.ConnectError("unreachable"),
+        # A model the server does not serve, and an effort level its model lacks
+        error(404, "NotFoundError", "The model `other` does not exist."),
+        error(400, "BadRequestError", "Unexpected reasoning effort high."),
+    )
+    transcript = tmp_path / "transcript.jsonl"
+    llm = vllm(api, transcript=transcript)
+    # The error keeps the server's own message and the SDK's exception, for the run log
+    for match, cause in (
+        ("request failed: .*500.*boom", openai.InternalServerError),
+        ("request failed: Connection error", openai.APIConnectionError),
+        ("request failed: .*404.*does not exist", openai.NotFoundError),
+        ("request failed: .*400.*Unexpected reasoning effort", openai.BadRequestError),
+    ):
+        with pytest.raises(LLMError, match=f"vLLM {match}") as failure:
+            llm.complete("s", "u")
+        assert isinstance(failure.value.__cause__, cause)
+    assert len(api.requests) == 4  # these clients do not retry; the default client does
+    # A failed request is not counted, costs nothing and leaves no transcript line
+    assert (llm.n_sent, llm.cost, llm.usage) == (0, 0.0, Usage())
+    assert not transcript.exists()
+
+
+def test_vllm_cache_hit_makes_no_network_call(tmp_path: Path):
+    api = FakeAPI(completion())  # serves exactly one response; a second request fails the test
+    llm = vllm(api, cache_dir=tmp_path)
+    first = llm.complete("s", "u", call_id="hybrid/c0/s0/call00/try1")
+    second = llm.complete("s", "u", call_id="hybrid/c0/s0/call00/try1")
+    assert len(api.requests) == 1
+    assert second == replace(first, cached=True)
+    # A new client, as in a rerun, replays from disk, with no server running
+    rerun = vllm(FakeAPI(), cache_dir=tmp_path)
+    assert rerun.complete("s", "u", call_id="hybrid/c0/s0/call00/try1").cached
+    assert rerun.n_sent == 0
+
+
+def test_vllm_settings_are_part_of_the_cache_key(tmp_path: Path):
+    llm = vllm(FakeAPI(completion()), cache_dir=tmp_path)
+    # Exactly these: a key added or renamed here orphans every reply cached so far. The server's
+    # address is not among them: it says where the model runs, not what it replies
+    assert llm.settings() == {
+        "provider": "vllm",
+        "model": SERVED,
+        "effort": "medium",
+        "max_tokens": 16_000,
+    }
+    llm.complete("s", "u", call_id="a")
+    for kwargs in ({"effort": "none"}, {"max_tokens": 8000}):
+        other = vllm(FakeAPI(completion()), cache_dir=tmp_path, **kwargs)
+        assert not other.complete("s", "u", call_id="a").cached
+    # The same model and settings under another provider is another cache entry
+    assert llm.cache_key(Request("s", "u")) != claude(FakeAPI()).cache_key(Request("s", "u"))
+
+
+def test_vllm_is_free_and_has_no_token_count_or_batches(tmp_path: Path):
+    llm = vllm(FakeAPI(completion()), cache_dir=tmp_path)
+    assert llm.pricing == FREE
+    assert llm.complete("s", "u").cost == 0.0
+    assert (llm.n_sent, llm.cost, llm.usage) == (1, 0.0, Usage(1000, 2000))
+    with pytest.raises(NotImplementedError, match="VLLM cannot count tokens"):
+        llm.count_tokens("s", "u")
+    with pytest.raises(NotImplementedError, match="VLLM has no batch interface"):
+        run_batch(llm, [BatchCall("a/try1", Request("s", "u"))], state_dir=tmp_path / "batches")
+
+
+def test_vllm_default_client_reads_its_server_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("VLLM_BASE_URL", raising=False)
+    monkeypatch.delenv("VLLM_API_KEY", raising=False)
+    # Where `vllm serve` listens by default, with the key the SDK needs and the server ignores
+    client = VLLM(SERVED)._client
+    assert (str(client.base_url), client.api_key) == (VLLM_BASE_URL + "/", "EMPTY")
+    assert client.max_retries == DEFAULTS.llm_max_retries
+    # One reply may take far longer than the SDK's 10 minutes; a dead server still fails fast
+    assert client.timeout == openai.Timeout(VLLM_TIMEOUT, connect=5.0)
+    sdk_default = openai.DEFAULT_TIMEOUT.read
+    assert sdk_default is not None and sdk_default < VLLM_TIMEOUT
+    assert VLLM(SERVED, max_retries=1)._client.max_retries == 1
+
+    monkeypatch.setenv("VLLM_BASE_URL", "http://node07:18080/v1")
+    monkeypatch.setenv("VLLM_API_KEY", "secret")
+    client = VLLM(SERVED)._client
+    assert (str(client.base_url), client.api_key) == ("http://node07:18080/v1/", "secret")
+    # A variable left empty, as in `.env.sample`, counts as unset
+    monkeypatch.setenv("VLLM_BASE_URL", "")
+    monkeypatch.setenv("VLLM_API_KEY", "")
+    client = VLLM(SERVED)._client
+    assert (str(client.base_url), client.api_key) == (VLLM_BASE_URL + "/", "EMPTY")
+
+
 # --- make_llm: the client of a config's provider ------------------------------------------------
 
 
@@ -405,6 +686,33 @@ def test_make_llm_builds_a_claude_client_from_the_config(
     # The model is the config's: one without pricing is refused
     with pytest.raises(ValueError, match="no pricing"):
         make_llm(replace(DEFAULTS, llm_model="claude-unknown"))
+
+
+def test_make_llm_builds_a_vllm_client_from_the_config(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("VLLM_BASE_URL", "http://node07:18080/v1")  # read when the client is built
+    config = replace(
+        DEFAULTS,
+        llm_provider="vllm",
+        llm_model=SERVED,
+        llm_effort="none",
+        llm_max_tokens=8000,
+        llm_max_retries=1,
+    )
+    llm = make_llm(config, cache_dir=tmp_path / "cache", transcript=tmp_path / "t.jsonl")
+    assert isinstance(llm, VLLM)
+    assert (llm.model, llm.effort, llm.max_tokens) == (SERVED, "none", 8000)
+    assert str(llm._client.base_url) == "http://node07:18080/v1/"
+    assert llm._client.max_retries == 1
+    assert llm.pricing == FREE  # a local model needs no entry in PRICING
+    assert llm.cache is not None and llm.cache.root == tmp_path / "cache"
+    assert llm.transcript == tmp_path / "t.jsonl"
+    assert (llm.n_sent, llm.n_cached) == (0, 0)
+    # The effort is checked by the provider's client: "none" is one of vLLM's levels and not one
+    # of Claude's, so the same config under the other provider is refused when its client is built
+    with pytest.raises(ValueError, match="Claude has no effort level 'none'"):
+        make_llm(replace(config, llm_provider="anthropic", llm_model="claude-haiku-5-5"))
 
 
 def test_every_provider_of_the_config_has_a_client_of_that_provider(

@@ -8,8 +8,9 @@ from types import ModuleType
 
 import pytest
 
+from mda.config import DEFAULTS
 from mda.hypothesis import HYPOTHESES_SCHEMA
-from mda.llm import FakeLLM, JSONSchema, Reply, Request, StopReason, Usage
+from mda.llm import FakeLLM, JSONSchema, LLMClient, Reply, Request, StopReason, Usage
 from mda.propose import SYSTEM_PROMPT
 
 TOOL = Path(__file__).resolve().parents[1] / "tools" / "llm_check.py"
@@ -104,3 +105,29 @@ def test_call_stops_on_an_unusable_reply(tmp_path: Path):
     cut = Reply('{"hypotheses": [', StopReason.MAX_TOKENS, Usage(), "fake")
     with pytest.raises(SystemExit, match="unusable reply: stop_reason=max_tokens"):
         tool().call(FakeLLM([cut], cache_dir=tmp_path))
+
+
+VLLM_ARGV = ["llm_check.py", "count", "--provider", "vllm", "--model", "served", "--effort", "none"]
+
+
+def test_main_builds_the_client_that_the_flags_name(monkeypatch: pytest.MonkeyPatch):
+    # A local model served by vLLM: its client is built with no server running and no API key
+    monkeypatch.setattr(tool(), "load_dotenv", lambda: None)  # leave the developer's `.env` alone
+    counted: list[LLMClient] = []
+    monkeypatch.setattr(tool(), "count", counted.append)
+    monkeypatch.setattr("sys.argv", VLLM_ARGV)
+    tool().main()
+    [llm] = counted
+    assert llm.settings() == {
+        "provider": "vllm",
+        "model": "served",
+        "effort": "none",
+        "max_tokens": DEFAULTS.llm_max_tokens,
+    }
+
+
+def test_count_on_a_client_that_cannot_count_ends_with_the_reason(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(tool(), "load_dotenv", lambda: None)
+    monkeypatch.setattr("sys.argv", VLLM_ARGV)
+    with pytest.raises(SystemExit, match="VLLM cannot count tokens"):
+        tool().main()

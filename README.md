@@ -15,7 +15,7 @@ pre-commit install           # once per clone: run the hooks on every commit
 cp .env.sample .env          # then set ANTHROPIC_API_KEY in .env
 ```
 
-`.env` is ignored by git. The API key is only needed by code that calls the Claude API, such as `tools/llm_check.py`, which counts proposer-prompt tokens (`count`, free) or makes one real call (`call`).
+`.env` is ignored by git. The API key is only needed by code that calls the Claude API, such as `tools/llm_check.py`, which counts proposer-prompt tokens (`count`, free) or makes one real call (`call`). A model served on your own GPU needs no key (see [A local model](#a-local-model)).
 
 ### Checks
 
@@ -70,7 +70,26 @@ uv run mda-impl run --arm hybrid --jobs 24                              # all 17
 
 - **Cost.** It calls the Claude API, which costs money (see [API cost](#api-cost)), and needs `ANTHROPIC_API_KEY` in `.env`. Try a few cells before the full grid: the manifest and the summary line give their tokens and cost. Without a key, the command stops (status 2) before any cell runs.
 - **Calls.** Each cell's calls are listed in its log and in `runs/hybrid/<world>/s<seed>.transcript.jsonl`. Every reply is cached under `cache/hybrid/<world>/s<seed>/`, so rerunning a cell of the same arm, even into another out dir, replays the replies instead of paying again.
-- **Another model.** Copy `configs/hybrid.json` to, say, `configs/hybrid-sonnet.json` with `"config": {"llm_model": "<model ID>"}`, and add that model's prices to `PRICING` in `src/mda/llm.py`; without them, the command stops with `no pricing known` (status 2) before any cell runs. Only `claude-haiku-5-5` is priced today. Each arm file has its own out dir, call IDs and cached replies, so the two arms never mix. The provider is the config field `llm_provider`, of which `"anthropic"` is the only value so far.
+- **Another model.** Copy `configs/hybrid.json` to, say, `configs/hybrid-sonnet.json` with `"config": {"llm_model": "<model ID>"}`, and add that model's prices to `PRICING` in `src/mda/llm.py`; without them, the command stops with `no pricing known` (status 2) before any cell runs. Only `claude-haiku-5-5` is priced today. Each arm file has its own out dir, call IDs and cached replies, so the two arms never mix. The provider is the config field `llm_provider`: `"anthropic"`, or `"vllm"` for a local model.
+
+### A local model
+
+With `"llm_provider": "vllm"`, an arm's calls go to a model that [vLLM](https://docs.vllm.ai) serves on your own GPU, at no cost per call. It is there to compare models of different ability. vLLM is not a dependency of this project: install it apart, for example with `uv tool install vllm`.
+
+```sh
+vllm serve Qwen/Qwen3.8-27B --reasoning-parser qwen3 --host 127.0.0.1             # listens on port 8000
+uv run python tools/llm_check.py call --provider vllm --model Qwen/Qwen3.8-27B   # one real call
+uv run mda-impl run --arm hybrid-qwen --worlds c0,c93 --seeds 0 --jobs 2         # two cells
+```
+
+The arm file is a copy of `configs/hybrid.json`, say `configs/hybrid-qwen.json`, with `"config": {"llm_provider": "vllm", "llm_model": "Qwen/Qwen3.8-27B", "llm_effort": "low"}`. It needs no entry in `PRICING`.
+
+- **Server.** `llm_model` is the name the server serves the model under. `VLLM_BASE_URL` in `.env` names a server elsewhere than `http://localhost:8000/v1`, and `VLLM_API_KEY` its key if it was started with one. A model that thinks needs its `--reasoning-parser`, which keeps the thinking out of the reply. A server that is down, or serves another model, fails each call, and so each cell: nothing checks it before the run.
+- **Effort.** `llm_effort` is sent as `reasoning_effort`, and the model decides which levels exist. Qwen3.8 takes `low`, `medium` and `xhigh`, and fails a call at any other level with the server's message. `none` turns thinking off.
+- **Tokens.** Thinking counts against `llm_max_tokens` (16,000), and a reply cut there is unusable. Raise it in the arm file for a model or an effort that thinks at length: unlike Claude's, these requests have no 21,000-token limit.
+- **Sampling.** The client sets no temperature. The server uses its defaults, which vLLM reads from the model's `generation_config.json`.
+- **Speed.** The server generates the replies of every worker at once, so `--jobs` sets how many it works on together.
+- **Not available.** `tools/llm_check.py count` and `mda-impl icl --batch` need what only the Claude client has: a token count and a batch interface.
 
 ### The ICL baselines
 

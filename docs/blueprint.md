@@ -20,7 +20,7 @@ LLM-AutoSciLab was out of scope until `feat/scilab` (§12): Fig. 2a needs its cu
 
 ## Current state
 
-This is `main` with branches 1 to 10 of the plan merged, the last two being `feat/analysis` (#16) and `feat/icl` (#17), and with `feat/scilab` (12) and `feat/site` (14, #20). `feat/smc` (11, parked) and `exp/chembench` (13) remain. `exp/chembench` holds the pilots and the full runs of the four arms of Fig. 2a; it publishes its results as snapshots of the site (§14), of which `fig2` is the first.
+This is `main` with branches 1 to 10 of the plan merged, the last two being `feat/analysis` (#16) and `feat/icl` (#17), and with `feat/scilab` (12) and `feat/site` (14, #20). `feat/vllm-client` (15) is built on this branch: a client for local models, beyond the paper's plan. `feat/smc` (11, parked) and `exp/chembench` (13) remain. `exp/chembench` holds the pilots and the full runs of the four arms of Fig. 2a; it publishes its results as snapshots of the site (§14), of which `fig2` is the first.
 
 | Module | Contents | Merged in |
 | --- | --- | --- |
@@ -63,6 +63,8 @@ This is `main` with branches 1 to 10 of the plan merged, the last two being `fea
 | `mda.cli` | `mda-impl report --site DIR --title TEXT --overwrite` | `feat/site` |
 | `mda.analysis` | `report`'s summary records its full settings, and the arms and cells of Fig. 2a's cohort | `feat/site` |
 | `web/` | The results site: `index.html` (the write-up), `snapshot.html` (any snapshot), `assets/site.css`, `assets/js/` (seven ES modules), and `results/index.json`, the list of snapshots, empty until `exp/chembench` adds one | `feat/site` |
+| `mda.llm` | `VLLM`, the client of a local model served by vLLM, and its provider `"vllm"` in `make_llm`; `mda.config.Effort`, the effort levels of every provider | `feat/vllm-client` |
+| `tools/llm_check.py` | `--provider`, `--model` and `--effort`, so that the real call can go to a local model | `feat/vllm-client` |
 | CI | pre-commit, ty, and pytest on Python 3.12 and 3.13 | `dev/ci` (#2), `dev/ty` (#3) |
 | CI | `pages.yml`: checks the site on a pull request, and deploys `web/` to GitHub Pages from `main` | `feat/site` |
 | Tooling | ty as a pre-commit hook, and the Development section of the README | `dev/ty-precommit` (#5) |
@@ -140,12 +142,13 @@ flowchart TD
     analysis --> site["feat/site (done)"]
     scilab --> site
     site --> exp
+    llmc --> vllm["feat/vllm-client (done)"]
 ```
 
 There are three tracks, which can proceed in parallel:
 
 - **Numerics:** `feat/fit`, `feat/library`, `feat/posterior`, `feat/design`, `feat/agent` and `feat/runner` (done).
-- **LLM:** `feat/llm-client` and `feat/proposer` (done). `feat/runner` gives the hybrid arm its registry entry and `configs/hybrid.json`. The M2 pilot and the 171-cell run are done (`exp/chembench`: [pilot](../experiments/pilot-hybrid/README.md), [full run](../experiments/hybrid-full/README.md)).
+- **LLM:** `feat/llm-client` and `feat/proposer` (done). `feat/runner` gives the hybrid arm its registry entry and `configs/hybrid.json`. The M2 pilot and the 171-cell run are done (`exp/chembench`: [pilot](../experiments/pilot-hybrid/README.md), [full run](../experiments/hybrid-full/README.md)). `feat/vllm-client` (done) lets an arm name a local model in place of Claude (§15); no milestone needs it.
 - **Evaluation:** `feat/analysis`, `feat/icl` and `feat/scilab` (done), then `feat/smc`. `feat/analysis`, `feat/icl` and `feat/smc` build on the run-log schema from `feat/agent`, which is fixed: `mda.run.RunLog`, schema 1. `feat/scilab` builds on the grid job of `feat/icl` and on the Fig. 2a code of `feat/analysis`. The baselines' pilots remain (§10, §12), then their 171-cell runs. `feat/site` (§14) turns a report into a page of the results site. The pilots do not wait for it, but their results are published only through it.
 
 | # | Branch | Scope | Depends on | Milestone |
@@ -164,6 +167,7 @@ There are three tracks, which can proceed in parallel:
 | 12 | `feat/scilab` (done) | LLM-AutoSciLab baseline, with the paper's common-validation selector | 7, 9, 10 | M3 |
 | 13 | `exp/chembench` | Frozen configs, pilots, full runs, the results published on the site | 8, 9, 10, 11, 12, 14 | M4 |
 | 14 | `feat/site` (done) | The results site on GitHub Pages, in HTML, CSS and JS: report snapshots with interactive figures | 9, 12 | M4 |
+| 15 | `feat/vllm-client` (done) | A client for local models served by vLLM, to compare models of different ability | 7 | — |
 
 ### 1. `feat/fit` (done)
 
@@ -323,7 +327,7 @@ There are three tracks, which can proceed in parallel:
     - `select_worlds(spec)`: `all` (57), `canonical` (9), `compound` (48), or a comma-separated list of world IDs, which can be shortened to their number (`c0`).
   - `mda/cli.py`: the `mda-impl` command, through `mda.main`, which imports it when called. `mda-impl run --arm <name or path.json> --worlds all --seeds 0,1,2 --out runs/<arm> --cache-dir cache --jobs 1`, where every value shown is the default but the arm. It uses subcommands, so `mda-impl report` (`feat/analysis`) can join it. It loads `.env`, and a variable already set wins. Paths are relative to the current directory, the repository root. The exit status is 0 when every cell is done, 1 when a cell failed (rerun the same command to retry it), and 2 for a usage error, a refused out dir or a proposer that cannot be built. The summary line ends with the run's LLM totals when its cells had an LLM client, such as `2 done, 0 skipped, 0 failed; LLM calls: 4 sent, 0 replayed from the cache, 23,200 input and 800 output tokens, $0.0131`, and is unchanged otherwise.
   - `configs/fixed.json`, the fixed-library arm: proposer `"null"`, no config field changed. `configs/hybrid.json`, the hybrid arm: proposer `"llm"`, no config field changed. `configs/fixed-random.json` and `configs/hybrid-random.json` are the same two arms with `design` set to `"random"`, which gives {CMA-ES, random design} × {fixed, hybrid}. The second is the paper's random-design control (Fig. 7); the first is not an arm of the paper. In a cell the two random-design arms observe the same conditions, as the paper's random arms do (Fig. 7 caption), because a random condition depends on the cell's seed and the step and not on the pool. The README's "Running the experiment" section shows the commands.
-  - The LLM provider is chosen by a config field, `MDAConfig.llm_provider` (a `Provider` literal, only `"anthropic"` so far), never from the model's name. `mda.llm.make_llm(config, *, cache_dir=None, transcript=None)` builds the client of that provider with the config's `llm_*` fields, and is the one place where a provider becomes a client; `feat/icl` will use it too. Its dispatch ends in `assert_never`, so a provider added to `Provider` without a client fails `ty`. The value is the client's `provider`, which is part of the reply-cache key. The model is chosen by `llm_model` in the arm file, and needs an entry in `PRICING`. Adding the field changed `MDAConfig.to_dict()`, so logs written before it are refused as another config.
+  - The LLM provider is chosen by a config field, `MDAConfig.llm_provider` (a `Provider` literal: `"anthropic"` and, since `feat/vllm-client`, `"vllm"`), never from the model's name. `mda.llm.make_llm(config, *, cache_dir=None, transcript=None)` builds the client of that provider with the config's `llm_*` fields, and is the one place where a provider becomes a client; `feat/icl` will use it too. Its dispatch ends in `assert_never`, so a provider added to `Provider` without a client fails `ty`. The value is the client's `provider`, which is part of the reply-cache key. The model is chosen by `llm_model` in the arm file, and needs an entry in `PRICING`. Adding the field changed `MDAConfig.to_dict()`, so logs written before it are refused as another config.
   - `tools/llm_check.py` builds its client with `make_llm(DEFAULTS, ...)`.
 
 - **Tests.** `tests/test_grid.py` covers the three cases planned for this branch, then the rest. Its cells stop after the initialisation (`n_active=0`, one random start per fit): the grid only moves logs around, and the seed still changes each log.
@@ -625,6 +629,39 @@ Fig. 2a has a fourth curve, "SciLab: common validation", and restricts every met
   - The write-up's results, on `exp/chembench` (§13). The first snapshot, `fig2`, is there. The front page's prose is still its first version: it describes the experiment and how the method differs from the paper's, and does not discuss the results yet.
 - **Done when** a snapshot is on the live site. `fig2` is the first (§13).
 
+### 15. `feat/vllm-client` (done)
+
+- **Why.** The paper's numbers come from GPT-5.6-Luna and ours from Claude Haiku 5.5. To see how the results depend on the LLM's ability, an arm can name a local model, served by [vLLM](https://docs.vllm.ai) on our own GPU. This is beyond the paper, and no milestone needs it.
+- **Scope.** As built:
+  - `mda.llm.VLLM`, an `LLMClient` (§7) for a model served by `vllm serve`, through its OpenAI-compatible Chat Completions API and the `openai` SDK.
+    - A request holds the model, the system and user messages, `max_completion_tokens`, `reasoning_effort` and, when there is a schema, a `response_format` of type `json_schema` (D15). It holds nothing else, so no sampling parameters: the server uses its defaults, which vLLM reads from the model's `generation_config.json`. An empty system prompt sends no system message.
+    - The reply's text is the answer alone. The thinking, which the server returns apart when it runs the model's `--reasoning-parser`, is not kept. The finish reasons `stop` and `length` map to `END_TURN` and `MAX_TOKENS`, and any other to `OTHER` with the raw value; vLLM has no refusal of its own. Output tokens include the thinking, and cached prompt tokens are held apart from the input tokens.
+    - Its settings, and so its cache key, are the provider, the model, the effort and `max_tokens`, as for Claude. The server's address is not among them.
+    - Calls are free (`FREE`). There is no batch interface and no token count.
+  - The server is the one that `VLLM_BASE_URL` names (read from `.env`), by default `http://localhost:8000/v1`, with `VLLM_API_KEY` if it has a key. Building the client sends nothing. A reply arrives whole, so the timeout is an hour per reply (`VLLM_TIMEOUT`), not the SDK's 10 minutes.
+  - `Provider` gains `"vllm"`, and `make_llm` its case. No field was added to `MDAConfig`, so the hash of every arm is unchanged: an arm names the served model in `llm_model` and the effort in `llm_effort`.
+  - `llm_effort` is now an `Effort`: `none`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, the levels of vLLM's `reasoning_effort`. Claude's five (`ClaudeEffort`) are among them, and `ClaudeLLM` refuses the other two when it is built, so a Claude arm with `none` stops with status 2 before any cell. vLLM leaves a level to the chat template of the model it serves.
+  - `tools/llm_check.py` takes `--provider`, `--model` and `--effort`, so its real call can go to a local model.
+- **Dependencies.** `openai`, added with `uv add`. vLLM is not one: the server is installed and started apart (README, "A local model").
+- **Tests.** `tests/test_llm.py` runs `VLLM` against an `httpx2.MockTransport`, as it does `ClaudeLLM`. The fake server's replies have the fields a real vLLM 0.34 server sent, and are validated against the SDK's `ChatCompletion` type.
+  - The whole request body, and every field of the reply.
+  - No `response_format` without a schema, and no system message for an empty system prompt.
+  - Cached prompt tokens; a reply cut at `max_tokens`, in the answer or in the thinking; the other finish reasons.
+  - HTTP errors and connection failures raise `LLMError` with the server's message.
+  - The cache, the settings, and the default client's address, key, retries and timeout, read from the environment.
+  - `make_llm` builds it from a config, and `ClaudeLLM` refuses exactly the levels of `Effort` outside `ClaudeEffort`.
+- **Measured.** On one H200, with vLLM 0.34.0 serving `Qwen/Qwen3.8-27B` at full precision (51 GiB of weights, ready about 2 minutes after the start):
+  - A real initialisation call through `tools/llm_check.py` at `low` returned 12 valid hypotheses with 0 rejected. Run again, it was replayed from the cache.
+  - Qwen3.8 takes `none`, `low`, `medium` and `xhigh`. At `minimal`, `high` and `max` the server answers 400 with the chat template's message, which the client raises as `LLMError`.
+  - Output tokens of the initialisation call (12 laws), over three calls per level: `none` 1,609 to 1,929, `low` 4,423 to 5,316, `medium` 6,930 to 7,427 and `xhigh` 19,706 to 24,326. Each of these replies held 12 valid laws, but one at `none` with 11. The tool's call above, also at `low`, used 10,774, so a level's usage varies widely. `xhigh` does not fit the default `llm_max_tokens` of 16,000: an arm at that level must raise it.
+  - Speed: about 60 tokens/s per request, with 12 requests in flight as with one, so up to about 700 tokens/s together.
+  - The hybrid arm end to end at `low`, shortened to 5 active experiments: 2 cells on 2 workers made 3 calls, all complete, with 2,515 input and 22,264 output tokens, in 4 min 46 s.
+  - The server accepts the schemas of the ICL baselines and of LLM-AutoSciLab, each with a reply of the right shape. With thinking off, one forecast held 63 predictions for 60 queries, a count the forecast parser refuses (D16).
+- **Remaining.**
+  - Nothing checks the server before a run: when it is down, or serves another model, each call raises `LLMError` and its cell fails.
+  - Which models and efforts to compare, and each arm's `llm_max_tokens`.
+- **Done when** a real call through the client succeeds and is cached, and cells of the hybrid arm run end to end on a local model. Done.
+
 ## Milestones
 
 | Milestone | Reached when | Check against the paper |
@@ -641,8 +678,8 @@ The paper's numbers come from GPT-5.6-Luna, and ours from Claude Haiku 5.5, so m
 - **Branches.** `feat/<name>` for library code, `dev/<name>` for tooling and docs, `exp/<name>` for experiment runs and results. Each branch is cut from `main` after its dependencies merge, and becomes one PR into `main` with CI green (pre-commit, ty, pytest).
 - **Commits.** Messages start with `add:`, `update:`, `fix:` or `rm:`, as in the existing history.
 - **Hyperparameters.** Every hyperparameter lives in `MDAConfig` (the ICL baselines' own, in `ICLConfig`, §10; the SciLab baseline's, in `ScilabConfig`, §12), never inline, with a comment citing the paper location or a D-number from the spec. Functions take the values as arguments, and read their keyword defaults from `mda.config.DEFAULTS`. A new field also goes into `tests/test_config.py`, which checks every default against the spec. When a default changes, update the spec in the same PR.
-- **Tests.** Tests never call the Claude API, and need no Julia; use `FakeLLM` or a fake `Proposer`, and the fake PySR regressor of `tests/test_scilab.py`. Array-typed functions use the jaxtyping aliases in `mda.arrays`, so pytest checks shapes at run time.
-- **Dependencies.** Add them with `uv add`, in the branch that first needs them: `scipy` (`feat/fit`, added), `cma` (`feat/design`, added), `matplotlib` (`feat/analysis`, added); `pysr`, `scikit-learn`, `pandas`, `sympy`, `rich` and `pydantic` (`feat/scilab`, added). The site adds no Python dependency (§14).
+- **Tests.** Tests never call the Claude API or a vLLM server, and need no Julia; use `FakeLLM` or a fake `Proposer`, and the fake PySR regressor of `tests/test_scilab.py`. Array-typed functions use the jaxtyping aliases in `mda.arrays`, so pytest checks shapes at run time.
+- **Dependencies.** Add them with `uv add`, in the branch that first needs them: `scipy` (`feat/fit`, added), `cma` (`feat/design`, added), `matplotlib` (`feat/analysis`, added); `pysr`, `scikit-learn`, `pandas`, `sympy`, `rich` and `pydantic` (`feat/scilab`, added); `openai` (`feat/vllm-client`, added). The site adds no Python dependency (§14).
 - **Results.** Results reach others through the site (§14): a report snapshot under `web/results/`, merged into `main`. They do not go out as files committed elsewhere in the repo.
 - **Vendored code.** `src/mda/_vendor` stays identical to upstream but for the changes its README lists: relative imports and, since `feat/scilab`, three seams. What we change in the baseline's behaviour lives in `mda/scilab.py`, as subclasses.
 

@@ -16,7 +16,7 @@ from mda.config import (
 )
 from mda.design import between_model_variance, cma_design
 from mda.fit import fit, relative_residuals, residuals, sigma
-from mda.llm import ClaudeLLM
+from mda.llm import VLLM, ClaudeLLM
 from mda.pool import Pool
 from mda.posterior import adaptive_cap, bic_profiled, log_prior
 from mda.propose import render_prompt
@@ -94,6 +94,9 @@ def test_every_field_is_checked_by_the_spec_test():
         (ClaudeLLM.__init__, "effort", "llm_effort"),
         (ClaudeLLM.__init__, "max_tokens", "llm_max_tokens"),
         (ClaudeLLM.__init__, "max_retries", "llm_max_retries"),
+        (VLLM.__init__, "effort", "llm_effort"),
+        (VLLM.__init__, "max_tokens", "llm_max_tokens"),
+        (VLLM.__init__, "max_retries", "llm_max_retries"),
         (render_prompt, "tau_fit", "tau_fit"),
         (render_prompt, "phase", "prompt_phase"),
     ],
