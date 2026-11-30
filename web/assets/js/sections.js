@@ -5,7 +5,7 @@
 // lays out and formats, and estimates nothing.
 
 import { REPO, armLabel, armStyle, cellKey, loadWorld, seriesOf } from "./data.js";
-import { armCell, clear, el, segmented, select, table } from "./dom.js";
+import { add, armCell, clear, el, fill, segmented, select, table } from "./dom.js";
 import { LAW_HUES, figureCard, lineChart, lineKey, logDomain, rectKey, styleOf, weightsChart } from "./figures.js";
 import * as fmt from "./format.js";
 
@@ -410,12 +410,13 @@ export function passGrid(snapshot, { onWorld }) {
       for (const arm of arms) {
         const c = cell(arm, w.world);
         totals.set(arm, totals.get(arm) + c.passed);
-        tr.append(el("td", { class: "cell" }, c.node));
+        add(tr, el("td", { class: "cell" }, c.node));
       }
       return tr;
     });
     const cells = worlds.length * nSeeds;
-    clear(body).append(
+    fill(
+      body,
       el(
         "div",
         { class: "table-wrap" },
@@ -800,7 +801,7 @@ export function worldExplorer(snapshot, { start = {}, onChange = () => {} } = {}
 
   function fillSelect() {
     const options = listed().map((w) => el("option", { value: w.world, selected: w.world === state.world }, w.world));
-    clear(worldSelect.control).append(...options);
+    fill(worldSelect.control, ...options);
     const i = listed().findIndex((w) => w.world === state.world);
     previous.disabled = i <= 0;
     next.disabled = i === listed().length - 1;
@@ -837,7 +838,8 @@ export function worldExplorer(snapshot, { start = {}, onChange = () => {} } = {}
       );
     }
     const kind = snapshot.worlds.find((w) => w.world === data.world).kind;
-    content.append(
+    add(
+      content,
       el(
         "h3",
         {},
@@ -869,7 +871,7 @@ export function worldExplorer(snapshot, { start = {}, onChange = () => {} } = {}
       if (mine !== load) return;
       data = null;
       render();
-      content.append(el("p", { class: "empty" }, `This world's data could not be loaded: ${error.message}`));
+      add(content, el("p", { class: "empty" }, `This world's data could not be loaded: ${error.message}`));
     } finally {
       if (mine === load) content.classList.remove("is-stale");
     }
