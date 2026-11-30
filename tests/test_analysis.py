@@ -974,6 +974,32 @@ def test_fig2a_contrast_uses_the_report_s_ratio_method(runs, tmp_path):
     assert a["25"]["value"] != b["25"]["value"]
 
 
+def test_report_names_the_paper_s_contrasts_at_their_own_budget_alone(runs, tmp_path):
+    """The contrasts of Figs. 6 and 7 are the paper's at B = 15: beside ours at another budget
+    they would read as its number for that budget."""
+
+    def lines_of(**options: Any) -> list[str]:
+        lines: list[str] = []
+        report(
+            runs,
+            tmp_path / "out",
+            worlds=[C0, C10],
+            seeds=[0, 1],
+            n_boot=50,
+            formats=(),
+            say=lines.append,
+            **options,
+        )
+        return [line for line in lines if " at B=" in line and ("ratio" in line or "minus" in line)]
+
+    at_15 = lines_of()
+    assert at_15 and all(" at B=15" in line for line in at_15)
+    assert sum("; paper" in line for line in at_15) >= 3  # Fig. 6's two kinds, Fig. 7's ratio
+    at_20 = lines_of(headline_budget=20)
+    assert len(at_20) == len(at_15) and all(" at B=20" in line for line in at_20)
+    assert not any("paper" in line for line in at_20)
+
+
 def test_report_with_no_arms_says_so_and_draws_nothing(tmp_path):
     lines: list[str] = []
     summary = report(tmp_path / "runs", tmp_path / "out", worlds=[C0], seeds=[0], say=lines.append)

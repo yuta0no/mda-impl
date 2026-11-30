@@ -1332,7 +1332,8 @@ def _fig6(
             [headline],
             **boot,
         )
-        paper = PAPER_PASS_DIFFERENCE[subset] if (a.name, b.name) == FIG6_ARMS else None
+        ours = (a.name, b.name) == FIG6_ARMS and headline == HEADLINE_BUDGET  # as the paper's
+        paper = PAPER_PASS_DIFFERENCE[subset] if ours else None
         r.line(
             f"  pass rate {a.name} minus {b.name} at B={headline}, {subset} worlds "
             f"({len(sub)} cells): {_points(diff.at(headline))}"
@@ -1349,7 +1350,7 @@ def _fig6(
                 method=ratio,
                 **boot,
             )
-            paper = PAPER_RATIO_HYBRID_FIXED[subset] if (a.name, b.name) == FIG6_ARMS else None
+            paper = PAPER_RATIO_HYBRID_FIXED[subset] if ours else None
             r.line(
                 f"  nMSLE ratio {a.name}/{b.name} at B={headline} ({ratio}), {subset} worlds "
                 f"({len(pair)} cells finite in both): {_ci(rat.at(headline), '.3g')}"
@@ -1434,7 +1435,8 @@ def _fig7(
                     method=ratio,
                     **boot,
                 )
-                paper = PAPER_RATIO_CMA_RANDOM.get(label)
+                # The paper's number is at its own budget: beside another it would mislead
+                paper = PAPER_RATIO_CMA_RANDOM.get(label) if headline == HEADLINE_BUDGET else None
                 r.line(
                     f"  {label}: nMSLE ratio {cma}/{rnd} at B={headline} ({ratio}, {len(pair)} "
                     f"cells finite in both): {_ci(rat.at(headline), '.3g')}"
