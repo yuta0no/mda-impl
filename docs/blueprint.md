@@ -65,6 +65,7 @@ This is `main` with branches 1 to 10 of the plan merged, the last two being `fea
 | `web/` | The results site: `index.html` (the write-up), `snapshot.html` (any snapshot), `assets/site.css`, `assets/js/` (seven ES modules), and `results/index.json`, the list of snapshots, empty until `exp/chembench` adds one | `feat/site` |
 | `mda.llm` | `VLLM`, the client of a local model served by vLLM, and its provider `"vllm"` in `make_llm`; `mda.config.Effort`, the effort levels of every provider | `feat/vllm-client` |
 | `tools/llm_check.py` | `--provider`, `--model` and `--effort`, so that the real call can go to a local model | `feat/vllm-client` |
+| `configs/` | `hybrid-qwen3.5-4b.json`, `hybrid-qwen3.5-9b.json` and `hybrid-qwen3.5-27b.json`: the hybrid arm on three sizes of Qwen3.5 served by vLLM, for the model-size sweep (§15) | `exp/chembench` |
 | CI | pre-commit, ty, and pytest on Python 3.12 and 3.13 | `dev/ci` (#2), `dev/ty` (#3) |
 | CI | `pages.yml`: checks the site on a pull request, and deploys `web/` to GitHub Pages from `main` | `feat/site` |
 | Tooling | ty as a pre-commit hook, and the Development section of the README | `dev/ty-precommit` (#5) |
@@ -657,9 +658,14 @@ Fig. 2a has a fourth curve, "SciLab: common validation", and restricts every met
   - Speed: about 60 tokens/s per request, with 12 requests in flight as with one, so up to about 700 tokens/s together.
   - The hybrid arm end to end at `low`, shortened to 5 active experiments: 2 cells on 2 workers made 3 calls, all complete, with 2,515 input and 22,264 output tokens, in 4 min 46 s.
   - The server accepts the schemas of the ICL baselines and of LLM-AutoSciLab, each with a reply of the right shape. With thinking off, one forecast held 63 predictions for 60 queries, a count the forecast parser refuses (D16).
+- **Arms for the model-size sweep**, added on `exp/chembench`: `configs/hybrid-qwen3.5-4b.json`, `hybrid-qwen3.5-9b.json` and `hybrid-qwen3.5-27b.json`. Each is the hybrid arm with `llm_provider` `"vllm"`, its model, and `llm_max_tokens` 32,000. The three are one generation of one family, each at full precision, so that they differ in size alone. The values rest on a probe of the three models, served together on one H200 with vLLM 0.34.0:
+  - **Effort.** Qwen3.5 has no effort levels: its chat template, the same file in the three repositories, has the thinking switch alone. At every level but `none` the thinking stays on and the prompt is the same, token for token; `none` turns it off. The arms therefore keep the default `llm_effort`.
+  - **Tokens.** Four initialisation calls and four of the largest expansion calls per size, 24 in all, each ended normally. Their output tokens: 7,163 to 11,408 on the 27B, 686 to 12,664 on the 9B, and 3,031 to 14,037 on the 4B. The default cap of 16,000 leaves the smaller models little room, and a cap that cuts one size more often than another would bias the sweep, so every arm has 32,000.
+  - **Replies.** Each 27B reply held the laws asked for, 12 or 6, all valid. One 9B initialisation reply held a single law. Four of the eight 4B replies held one or two invalid laws, and two held 13 laws where 12 were asked for.
+  - **Sampling.** It is not in the arm files, because the client sends no sampling parameter. The repositories differ: Qwen3.5-27B ships a `generation_config.json` with temperature 0.6, top-p 0.95 and top-k 20, and the 4B and 9B ship none, so vLLM's own defaults would apply to them. Every server of the sweep must therefore be started with the same `--override-generation-config`. The probe used temperature 1.0, top-p 0.95 and top-k 20, the values Qwen3.8-27B ships. The experiment's README is to record what its servers were started with.
 - **Remaining.**
   - Nothing checks the server before a run: when it is down, or serves another model, each call raises `LLMError` and its cell fails.
-  - Which models and efforts to compare, and each arm's `llm_max_tokens`.
+  - The sweep itself: its sampling values, then its pilots and runs (§13).
 - **Done when** a real call through the client succeeds and is cached, and cells of the hybrid arm run end to end on a local model. Done.
 
 ## Milestones

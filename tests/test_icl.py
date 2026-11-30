@@ -649,6 +649,10 @@ def test_mda_arm_digests_are_unchanged():
         "fixed-random": "7fc4062ee35d8d881e15c5ce9f3d8e580056b53a5fca7f22ce829867282d7a2a",
         "hybrid": "95e0b883fd8839e5435a6b1400d4da8dc2794e37ea35dc0d9db7f170578b6b93",
         "hybrid-random": "955eb0f5455ddb338cd135dbdddf4a14a9902b7c23ee5bce3356210807c436a3",
+        # The model-size sweep: the hybrid arm on three sizes of Qwen3.5, served by vLLM
+        "hybrid-qwen3.5-4b": "5428d0beec5e755427eb5a1c5809e87c439309676b832a11ef010024f96b2d79",
+        "hybrid-qwen3.5-9b": "30bfcadb2d2e3367afac6e36acea1f31ebc91163e29494f8a1385992dd0e1b17",
+        "hybrid-qwen3.5-27b": "8967e8ef714c30886dd541a50a12dcecbe9265eceee60073a81afca435681fb5",
     }
 
 
