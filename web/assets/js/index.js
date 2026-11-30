@@ -4,7 +4,7 @@
 // so the prose and the snapshot it discusses change together (blueprint §13).
 
 import { loadIndex, loadSnapshot } from "./data.js";
-import { clear, el } from "./dom.js";
+import { add, clear, el, fill } from "./dom.js";
 import * as fmt from "./format.js";
 import { coverage, fig2aCard, storyboardOf, warnings } from "./sections.js";
 
@@ -77,28 +77,27 @@ async function main() {
   try {
     entries = await loadIndex();
   } catch (error) {
-    clear(results).append(el("p", { class: "empty" }, `The results could not be loaded: ${error.message}`));
+    fill(results, el("p", { class: "empty" }, `The results could not be loaded: ${error.message}`));
     clear(list);
     return;
   }
   if (!entries.length) {
-    clear(results).append(
+    fill(
+      results,
       el("p", { class: "empty" }, "No results have been published yet. The first snapshot will appear here."),
     );
-    clear(list).append(el("p", { class: "empty" }, "No snapshot yet."));
+    fill(list, el("p", { class: "empty" }, "No snapshot yet."));
     return;
   }
   const named = document.body.dataset.snapshot;
   const entry = entries.find((e) => e.name === named) ?? entries[0];
-  clear(list).append(snapshotList(entries, entry.name));
+  fill(list, snapshotList(entries, entry.name));
 
   let snapshot;
   try {
     snapshot = await loadSnapshot(entry);
   } catch (error) {
-    clear(results).append(
-      el("p", { class: "empty" }, `The snapshot ${entry.name} could not be loaded: ${error.message}`),
-    );
+    fill(results, el("p", { class: "empty" }, `The snapshot ${entry.name} could not be loaded: ${error.message}`));
     return;
   }
   const p = snapshot.provenance;
@@ -106,7 +105,8 @@ async function main() {
   const issues = warnings(snapshot);
   const board = p.settings.storyboard;
   const boardSlot = el("div", { class: "stack" });
-  clear(results).append(
+  fill(
+    results,
     el(
       "p",
       { class: "note" },
@@ -128,7 +128,7 @@ async function main() {
   if (board) {
     try {
       const nodes = await storyboardOf(snapshot, board.world, board.seed);
-      if (nodes) boardSlot.append(...nodes.filter(Boolean));
+      if (nodes) add(boardSlot, ...nodes.filter(Boolean));
     } catch {
       // The storyboard is an extra here: the snapshot's page says what is missing
     }

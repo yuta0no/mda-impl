@@ -3,14 +3,14 @@
 // `w` and `seed` open the explorer on a world and on a seed's storyboard.
 
 import { loadIndex, loadSnapshot } from "./data.js";
-import { clear, el, select } from "./dom.js";
+import { el, fill, select } from "./dom.js";
 import * as fmt from "./format.js";
 import { coverage, fig2a, fig6, fig7, passGrid, passRates, provenance, warnings, worldExplorer } from "./sections.js";
 
 const root = document.getElementById("snapshot");
 
 function message(title, ...more) {
-  clear(root).append(el("div", { class: "empty" }, el("p", {}, el("strong", {}, title)), ...more));
+  fill(root, el("div", { class: "empty" }, el("p", {}, el("strong", {}, title)), ...more));
 }
 
 async function main() {
@@ -92,7 +92,8 @@ async function main() {
         })
       : null;
 
-  clear(root).append(
+  fill(
+    root,
     el(
       "div",
       { class: "hero" },

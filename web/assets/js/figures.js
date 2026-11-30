@@ -12,7 +12,7 @@
 //   the chart's table view holds, which needs no pointer.
 // - Text is in the text colours, never in a series' colour.
 
-import { clear, details, el, svg } from "./dom.js";
+import { add, clear, details, el, fill, svg } from "./dom.js";
 
 const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
 const VL_SCHEMA = "https://vega.github.io/schema/vega-lite/v5.json";
@@ -127,10 +127,11 @@ function hideTip() {
 function showTip(tip, event) {
   if (!tipNode) {
     tipNode = el("div", { class: "tip", "aria-hidden": "true", hidden: true });
-    document.body.append(tipNode);
+    add(document.body, tipNode);
     window.addEventListener("scroll", hideTip, { passive: true, capture: true });
   }
-  clear(tipNode).append(
+  fill(
+    tipNode,
     el("div", { class: "tip-title" }, tip.title),
     ...tip.rows.map((row) =>
       el(
@@ -142,7 +143,7 @@ function showTip(tip, event) {
       ),
     ),
   );
-  if (tip.note) tipNode.append(el("div", { class: "tip-note mono" }, tip.note));
+  if (tip.note) add(tipNode, el("div", { class: "tip-note mono" }, tip.note));
   tipNode.hidden = false;
   const { width, height } = tipNode.getBoundingClientRect();
   const margin = 12;
@@ -530,7 +531,8 @@ export function figureCard(o) {
 
   function drawLegend(t) {
     const toggles = o.toggle && o.series.length > 1;
-    clear(legend).append(
+    fill(
+      legend,
       ...o.series.map((s) => {
         const content = [s.style(t), el("span", {}, s.label)];
         if (!toggles) return el("span", { class: "legend-item", title: s.title }, content);
@@ -572,7 +574,8 @@ export function figureCard(o) {
         }
         if (!window.vegaEmbed) {
           if (slot === slots[0] && !slot.node.firstChild) {
-            slot.node.append(
+            add(
+              slot.node,
               el(
                 "p",
                 { class: "note" },
@@ -598,7 +601,7 @@ export function figureCard(o) {
           }
           slot.result?.finalize();
           slot.result = result;
-          slot.node.replaceChildren(target);
+          fill(slot.node, target);
         } finally {
           if (run === slot.run) {
             slot.node.classList.remove("is-stale");
