@@ -127,8 +127,7 @@ async function main() {
   );
   if (board) {
     try {
-      const nodes = await storyboardOf(snapshot, board.world, board.seed);
-      if (nodes) add(boardSlot, ...nodes.filter(Boolean));
+      add(boardSlot, await storyboardOf(snapshot, board.world, board.seed));
     } catch {
       // The storyboard is an extra here: the snapshot's page says what is missing
     }

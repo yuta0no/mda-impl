@@ -752,15 +752,34 @@ function storyboardCard(snapshot, data, seed) {
 }
 
 /**
- * The storyboard of one cell on its own, for the front page: resolves to nodes, or to null
- * when the snapshot has no storyboard for the cell.
+ * The storyboard of one world on its own, for the front page, with a choice among the seeds
+ * that have one. It opens on `seed`, or on the first seed when `seed` has none. Resolves to a
+ * node, or to null when the snapshot has no storyboard for the world.
  */
 export async function storyboardOf(snapshot, world, seed) {
   if (!snapshot.worlds.some((w) => w.world === world)) return null;
   const data = await loadWorld(snapshot, world);
   if (!data.storyboard) return null;
-  const card = storyboardCard(snapshot, data, seed);
-  return card && [card.element, staticLinks(snapshot, "fig2b")];
+  const seeds = snapshot.seeds.filter((s) => data.storyboard.steps.some((r) => r.seed === s));
+  if (!seeds.length) return null;
+  const drawn = snapshot.provenance.settings.storyboard; // the cell of the static figure
+  const slot = el("div", { class: "stack", "aria-live": "polite" });
+  let card = null;
+  const show = (s) => {
+    card?.destroy();
+    card = storyboardCard(snapshot, data, s);
+    const isDrawn = drawn && drawn.world === world && drawn.seed === s;
+    fill(slot, card.element, isDrawn ? staticLinks(snapshot, "fig2b") : null);
+  };
+  show(seeds.includes(seed) ? seed : seeds[0]);
+  if (seeds.length === 1) return slot;
+  const control = segmented({
+    label: "Seed of the storyboard",
+    options: seeds.map((s) => ({ value: s, label: String(s) })),
+    value: seeds.includes(seed) ? seed : seeds[0],
+    onChange: show,
+  });
+  return el("div", { class: "stack" }, el("div", { class: "controls" }, control), slot);
 }
 
 /**

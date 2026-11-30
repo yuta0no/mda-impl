@@ -444,6 +444,7 @@ select {
 
 .segmented {
   display: inline-flex;
+  align-self: flex-start; /* as wide as its options, not as its label */
   border: 1px solid var(--axis);
   border-radius: 8px;
   overflow: hidden;
