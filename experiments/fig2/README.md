@@ -104,6 +104,6 @@ The report is in `reports/fig2/` (local, git-ignored), and it is published as th
 uv run mda-impl report --format png,pdf --out reports/fig2 --site web/results/fig2 --title "Fig. 2: hybrid MDA and the three baselines"
 ```
 
-- **On the site.** <https://yuta0no.github.io/mda-impl/snapshot.html?s=fig2>, once the snapshot is in `main`. The front page draws Fig. 2a and the storyboard from it.
+- **On the site.** <https://yuta0no.github.io/mda-impl/snapshot.html?s=fig2>, The front page draws its results from the newest snapshot, which was this one until [`random-design`](../hybrid-random/README.md) ("Outputs").
 - **What it holds.** 67 files, 1.9 MB: the report's numbers as JSON, the 57 worlds' curves and storyboards, and the six static figures. No raw log, transcript or reply is in it.
 - **The same numbers.** The snapshot is the report above run again, at `6ac6235` with a clean tree, after `main` (with `feat/site`) was merged into this branch. Every number on this page is unchanged.
