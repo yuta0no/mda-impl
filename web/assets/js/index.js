@@ -6,7 +6,7 @@
 import { loadIndex, loadSnapshot } from "./data.js";
 import { add, clear, el, fill } from "./dom.js";
 import * as fmt from "./format.js";
-import { coverage, fig2aCard, storyboardOf, warnings } from "./sections.js";
+import { constantsOf, coverage, fig2aCard, storyboardOf, warnings } from "./sections.js";
 
 const HEADLINE_ARM = "hybrid"; // the paper's primary arm
 
@@ -118,6 +118,7 @@ async function main() {
     headline(snapshot),
     ...(fig2aCard(snapshot) ?? []),
     boardSlot,
+    ...(constantsOf(snapshot) ?? []),
     el(
       "p",
       {},

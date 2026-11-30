@@ -40,9 +40,10 @@ from typing import Any, Literal
 import numpy as np
 
 from mda.arrays import CellPasses, CellScores, Curve, Resamples
-from mda.bench import canonical_worlds
+from mda.bench import canonical_worlds, true_law
 from mda.grid import cell_path, select_worlds
 from mda.hypothesis import normalise_expr
+from mda.library import SEED_BY_WORLD
 from mda.run import SCHEMA, RunLog
 
 type Cell = tuple[str, int]  # (world, seed)
@@ -57,6 +58,7 @@ CONTROL_BUDGETS = tuple(range(3, 16))  # Figs. 6 and 7: 3 passive + 12 active ob
 PASS_BUDGETS = (15, 20, 25)  # the budgets of the paper's pass rates (spec §8)
 HEADLINE_BUDGET = 15  # of the paired contrasts in the captions of Figs. 6 and 7 (spec §8)
 STORYBOARD_BUDGETS = tuple(range(3, 16))  # Fig. 2b
+WEIGHT_TIE = 1e-9  # two laws of one form share the weight: their weights differ by rounding
 N_TOP_LAWS = 5  # Fig. 2b: "colors track the five laws attaining the most posterior mass"
 COMPOUND = "compound"  # the 48 worlds outside the seed library (spec §8, "out-of-library")
 
@@ -570,6 +572,70 @@ def storyboard(log: RunLog, budgets: Sequence[int], n_top: int = N_TOP_LAWS) -> 
     )
 
 
+# -- Fitted constants ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ConstantFit:
+    """One constant of a canonical world's true form, as the agent fitted it at one budget."""
+
+    budget: int
+    name: str
+    true: float
+    fitted: float
+    error: float  # (fitted - true) / true
+    weight: float  # of the law of the true form
+    top: bool  # whether no law of the pool has a larger weight, a tie counted (`WEIGHT_TIE`)
+
+
+def constant_fits(log: RunLog) -> list[ConstantFit]:
+    """The constants of the true form in a canonical world's cell, at each budget (D30).
+
+    The law of the true form is the world's seed (`mda.library.SEED_BY_WORLD`), whose constants
+    have the benchmark's names, so each is compared with the benchmark's value
+    (`mda.bench.true_law`). A budget gives no row when that seed is not in the pool, pruned or
+    never there, or when its fit is not finite. A world outside the canonical nine gives none:
+    the laws proposed for it need not have the true law's constants.
+    """
+    seed = SEED_BY_WORLD.get(log.world)
+    if seed is None:
+        return []
+    truth = true_law(log.world).constants
+    assert truth is not None  # a canonical world
+    out = []
+    for step in log.steps:
+        held = [m for m in step.pool if m.origin == "seed" and m.name == seed.name]
+        if not held or not all(math.isfinite(v) for v in held[0].theta):
+            continue
+        law = held[0]
+        top = law.weight >= max(m.weight for m in step.pool) - WEIGHT_TIE
+        for name, fitted in zip(law.params, law.theta, strict=True):
+            error = (fitted - truth[name]) / truth[name]
+            out.append(ConstantFit(step.budget, name, truth[name], fitted, error, law.weight, top))
+    return out
+
+
+def summarise_constants(
+    fits: Mapping[Cell, Sequence[ConstantFit]], budgets: Sequence[int]
+) -> dict[str, list[Any]]:
+    """Per budget, over the cells of `fits`: in how many the true form is in the pool
+    (`in_pool`) and has its largest weight (`top`), the number of its constants (`n`), and the
+    median, the 90th percentile (linear interpolation) and the maximum of their absolute
+    relative errors, None where no cell has the true form."""
+    out: dict[str, list[Any]] = {k: [] for k in ("in_pool", "top", "n", "median", "p90", "max")}
+    for b in budgets:
+        at = {cell: [f for f in rows if f.budget == b] for cell, rows in fits.items()}
+        errors = np.array([abs(f.error) for rows in at.values() for f in rows])
+        out["in_pool"].append(sum(bool(rows) for rows in at.values()))
+        out["top"].append(sum(bool(rows) and rows[0].top for rows in at.values()))
+        out["n"].append(len(errors))
+        have = len(errors) > 0
+        out["median"].append(float(np.median(errors)) if have else None)
+        out["p90"].append(float(np.quantile(errors, 0.9)) if have else None)
+        out["max"].append(float(errors.max()) if have else None)
+    return out
+
+
 # -- Figures ---------------------------------------------------------------------------------------
 
 # Colours from the dataviz reference palette (light mode, white surface). Each set drawn together
@@ -974,6 +1040,9 @@ def report(
         for part in parts:
             r.line(f"    {part}")
 
+    # The constants of the true form, in the canonical worlds
+    _constants(r, arms, cells, canonical, fig2a_budgets)
+
     figures: dict[str, Path] = {}
 
     # Fig. 2a
@@ -1095,6 +1164,50 @@ def report(
     (out / "summary.txt").write_text("\n".join(r.summary["text"]) + "\n")
     (out / "summary.json").write_text(json.dumps(_strict(r.summary), indent=2) + "\n")
     return r.summary
+
+
+def _constants(
+    r: "_Report",
+    arms: Mapping[str, ArmLogs],
+    cells: Sequence[Cell],
+    canonical: set[str],
+    shown: Sequence[int],
+) -> None:
+    """How close the fitted constants of the true form are to the benchmark's, for each arm
+    with run logs, over the canonical cells of the grid (D30). The summary holds every budget
+    of the logs; the lines, the budgets of `shown`."""
+    r.summary["constants"] = {}
+    canon = [c for c in cells if c[0] in canonical]
+    with_pools = {
+        name: arm for name, arm in arms.items() if arm.run_logs and arm.passed is not None
+    }
+    if not canon or not with_pools:
+        return
+    r.line(
+        f"\nConstants of the true form, {len(canon)} canonical cells: "
+        "|fitted - true| / true, where that law is in the pool"
+    )
+    for name, arm in with_pools.items():
+        fits = {
+            c: constant_fits(load_run_log(arm.path, *c)) if c in arm.nmsle else [] for c in canon
+        }
+        budgets = sorted({f.budget for rows in fits.values() for f in rows})
+        stats = summarise_constants(fits, budgets)
+        r.summary["constants"][name] = {"cells": len(canon), "budgets": budgets, **stats}
+        if not budgets:
+            r.line(f"  {name}: the true form is in no pool")
+            continue
+        r.line(f"  {name}:")
+        for b in shown:
+            if b not in budgets:
+                continue
+            j = budgets.index(b)
+            r.line(
+                f"    B={b}: in the pool of {stats['in_pool'][j]}/{len(canon)} cells, with the "
+                f"largest weight in {stats['top'][j]}; {stats['n'][j]} constants: median "
+                f"{stats['median'][j]:.2%}, 90th percentile {stats['p90'][j]:.2%}, "
+                f"largest {stats['max'][j]:.2%}"
+            )
 
 
 def _fig2a_contrast(

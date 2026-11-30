@@ -20,10 +20,12 @@ from mda.analysis import (
     PAPER_RATIO_HYBRID_SCILAB,
     STYLES,
     ArmLogs,
+    ConstantFit,
     Estimate,
     aggregate_nmsle,
     aggregate_pass,
     cohort,
+    constant_fits,
     evaluated_budgets,
     grid_cells,
     load_arm,
@@ -38,6 +40,7 @@ from mda.analysis import (
     report,
     resolve_arm,
     storyboard,
+    summarise_constants,
     world_resamples,
 )
 from mda.cli import main
@@ -1387,3 +1390,88 @@ def test_cli_report_exits_2_on_a_log_it_cannot_read(runs, tmp_path, capsys):
 
 def test_compound_worlds_are_the_48_outside_the_seed_library():
     assert len(select_worlds(COMPOUND)) == 48
+
+
+# -- Fitted constants (D30) ------------------------------------------------------------------------
+
+
+def fitted(name: str, theta: list[float], weight: float, origin: str = "seed") -> ModelRecord:
+    params = ["kcat", "Km", "Ki"][: len(theta)]
+    return ModelRecord(name, "expr", params, theta, 1.0, 0.0, weight, 0.0, origin, 3)
+
+
+def test_constant_fits_compare_the_seed_of_the_true_form_with_the_benchmark():
+    seed = "competitive_inhibition"  # of C1, whose constants are kcat 5, Km 2 and Ki 0.3
+    other = fitted("mixed_inhibition", [1.0], 0.7, "init")
+    steps = [
+        step(3, 0.5, pool=[other, fitted(seed, [5.5, 2.0, 0.27], 0.3)]),
+        # a tie for the largest weight counts as having it
+        step(4, 0.5, pool=[replace(other, weight=0.5), fitted(seed, [5.0, 1.0, 0.3], 0.5)]),
+        step(5, 0.5, pool=[other]),  # the seed was pruned
+        step(6, 0.5, pool=[fitted(seed, [5.0, math.nan, 0.3], 1.0)]),  # its fit is not finite
+        step(7, 0.5, pool=[fitted(seed, [5.0, 2.0, 0.3], 1.0, "init")]),  # the LLM's law, so named
+    ]
+    fits = constant_fits(RunLog(C1, 0, "NullProposer", DEFAULTS.to_dict(), [], [], steps))
+    assert [(f.budget, f.name) for f in fits] == [
+        (b, name) for b in (3, 4) for name in ("kcat", "Km", "Ki")
+    ]
+    assert [f.error for f in fits] == pytest.approx([0.1, 0.0, -0.1, 0.0, -0.5, 0.0])
+    assert [(f.true, f.fitted) for f in fits[:3]] == [(5.0, 5.5), (2.0, 2.0), (0.3, 0.27)]
+    assert [f.weight for f in fits] == [0.3] * 3 + [0.5] * 3
+    assert [f.top for f in fits] == [False] * 3 + [True] * 3
+
+
+def test_constant_fits_are_for_the_canonical_worlds_alone():
+    pool = [fitted("arrhenius", [1.0, 2.0, 3.0], 1.0)]
+    log = RunLog(C10, 0, "NullProposer", DEFAULTS.to_dict(), [], [], [step(3, 0.5, pool=pool)])
+    assert constant_fits(log) == []
+
+
+def test_constants_summary_counts_the_cells_and_takes_quantiles_of_the_absolute_errors():
+    def fit(budget: int, error: float, top: bool = True) -> ConstantFit:
+        return ConstantFit(budget, "k", 1.0, 1.0 + error, error, 0.5, top)
+
+    fits = {
+        (C0, 0): [fit(5, 0.1), fit(5, -0.3), fit(10, 0.2, top=False)],
+        (C0, 1): [fit(5, 0.2, top=False)],
+        (C1, 0): [],  # a cell that never holds the true form
+    }
+    s = summarise_constants(fits, [5, 10, 15])
+    assert s["in_pool"] == [2, 1, 0]
+    assert s["top"] == [1, 0, 0]
+    assert s["n"] == [3, 1, 0]
+    assert s["median"][:2] == pytest.approx([0.2, 0.2])
+    assert s["p90"][:2] == pytest.approx([0.28, 0.2])  # linear interpolation
+    assert s["max"][:2] == pytest.approx([0.3, 0.2])
+    assert [s[k][2] for k in ("median", "p90", "max")] == [None, None, None]
+
+
+def test_report_gives_the_constants_of_each_arm_with_run_logs(tmp_path):
+    held = [
+        step(b, 0.5, pool=[fitted("michaelis_menten", [5.0 * (1 + e), 0.1], 1.0)])
+        for b, e in ((5, 0.2), (10, 0.1))
+    ]
+    write_run_log(tmp_path / "hybrid", RunLog(C0, 0, "P", DEFAULTS.to_dict(), [], [], held))
+    write_run_log(tmp_path / "hybrid", run_log(C0, 1, {5: 0.5, 10: 0.5}))  # an empty pool
+    write_run_log(tmp_path / "hybrid", run_log(C10, 0, {5: 0.5, 10: 0.5}))  # not canonical
+    write_icl_log(tmp_path / "icl-mda", C0, 0, {5: 0.5, 10: 0.5})  # no pools
+    lines: list[str] = []
+    summary = report(
+        tmp_path, tmp_path / "out", worlds=[C0, C10], seeds=[0, 1], n_boot=50, say=lines.append
+    )
+    assert summary["constants"] == {
+        "hybrid": {
+            "cells": 2,
+            "budgets": [5, 10],
+            "in_pool": [1, 1],
+            "top": [1, 1],
+            "n": [2, 2],
+            "median": pytest.approx([0.1, 0.05]),
+            "p90": pytest.approx([0.18, 0.09]),
+            "max": pytest.approx([0.2, 0.1]),
+        }
+    }
+    text = "\n".join(lines)
+    assert "Constants of the true form, 2 canonical cells" in text
+    assert "B=5: in the pool of 1/2 cells, with the largest weight in 1; 2 constants" in text
+    assert "median 10.00%, 90th percentile 18.00%, largest 20.00%" in text

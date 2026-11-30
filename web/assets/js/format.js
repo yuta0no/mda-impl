@@ -26,6 +26,18 @@ export function points(x, digits = 1) {
   return x >= 0 ? `+${value}` : value.replace("-", "−");
 }
 
+/** A relative error as a percentage to two significant digits: 0.011 is "1.1%", 1.5 is "150%". */
+export function relative(x) {
+  if (x === null || x === undefined || !Number.isFinite(x)) return NO_VALUE;
+  return `${sig(100 * Math.abs(x), 2)}%`;
+}
+
+/** The same with its sign: "+1.1%", "−3%". */
+export function signedRelative(x) {
+  if (x === null || x === undefined || !Number.isFinite(x)) return NO_VALUE;
+  return `${x < 0 ? "−" : "+"}${relative(x)}`;
+}
+
 /** "lo to hi", each written by `write`. */
 export function interval(lo, hi, write = sig) {
   return `${write(lo)} to ${write(hi)}`;

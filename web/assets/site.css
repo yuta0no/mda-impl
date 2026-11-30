@@ -270,6 +270,30 @@ main > .wrap > * + * {
   padding-left: 1.2em;
 }
 
+.prose h3 {
+  margin-top: 20px;
+  font-size: 1.05rem;
+}
+
+/* A displayed formula: it scrolls sideways by itself on a narrow screen */
+.formula {
+  margin: 16px 0;
+  padding: 4px 0;
+  font-size: 1.15rem;
+  overflow-x: auto;
+}
+
+/* A law written as code, on several lines for a compound world */
+.law {
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  background: var(--wash);
+  border-radius: 8px;
+  font: 0.85rem/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .prose li + li {
   margin-top: 6px;
 }
