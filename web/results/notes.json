@@ -1,0 +1,81 @@
+{
+ "schema": 1,
+ "notes": {
+  "qwen-size-sweep": [
+   {
+    "id": "proposal-quality",
+    "title": "Where the smaller models lose",
+    "paragraphs": [
+     "A smaller model passes fewer cells mainly because the laws it proposes are worse, not because its replies fail to enter the pool. The counts below are from the transcripts and run logs of the 144 out-of-library cells at B = 25; every canonical cell passes with each model."
+    ],
+    "table": {
+     "fields": [
+      "",
+      "Qwen3.5-4B",
+      "Qwen3.5-9B",
+      "Qwen3.5-27B",
+      "claude-haiku-5-5"
+     ],
+     "rows": [
+      [
+       "Replies cut at the token cap, then asked again",
+       "3 of 2,238",
+       "1 of 2,119",
+       "0 of 1,381",
+       "0 of 995"
+      ],
+      [
+       "Proposed laws that do not compile",
+       "26.7%",
+       "15.1%",
+       "0.9%",
+       "0.3%"
+      ],
+      [
+       "Expansions that add no law",
+       "17.4%",
+       "10.1%",
+       "0.5%",
+       "0%"
+      ],
+      [
+       "Out-of-library cells failed, of 144",
+       "89",
+       "83",
+       "48",
+       "25"
+      ],
+      [
+       "Valid new laws added per failed cell, median",
+       "91",
+       "106",
+       "113",
+       "96"
+      ],
+      [
+       "Valid new laws added per passed cell, median",
+       "22",
+       "36",
+       "30",
+       "28"
+      ],
+      [
+       "Valid new laws added per cell passed, in total",
+       "186",
+       "184",
+       "92",
+       "55"
+      ]
+     ]
+    },
+    "points": [
+     "Unusable replies are rare. Invalid laws are common for the two smaller models: most declare the input Enz as a parameter.",
+     "Failed cells were not short of candidates. A failed cell of the 4B received a median of 91 valid, new laws, four times what a passed cell needed.",
+     "The smaller models need more valid laws for each success: about 185 per cell passed for the 4B and the 9B, against 92 for the 27B and 55 for Claude.",
+     "The 27B's replies are as well formed as Claude's, so form does not explain the gap between those two.",
+     "This is read off the runs, not tested. Whether the invalid laws would have fitted was not checked: repairing them and running the arm again would say how much they cost."
+    ]
+   }
+  ]
+ }
+}

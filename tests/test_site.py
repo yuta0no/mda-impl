@@ -1555,3 +1555,23 @@ def test_a_snapshot_without_the_llm_figure_has_none_of_it(published):
     assert "llms" not in aggregates["cohorts"]
     assert not [r for r in table(aggregates["curves"]) if r["figure"] == "llms"]
     assert not [r for r in table(aggregates["series"]) if r["figure"] == "llms"]
+
+
+def test_published_notes_are_about_listed_snapshots_and_hold_text_alone():
+    """`results/notes.json` is written by hand: sections of prose that `snapshot.html` adds to
+    a snapshot's page (`sections.js`, `notes`)."""
+    notes = read(WEB / "results" / "notes.json")
+    assert notes["schema"] == SCHEMA
+    listed = {e["name"] for e in read(WEB / "results" / INDEX)["snapshots"]}
+    assert set(notes["notes"]) <= listed
+    for sections in notes["notes"].values():
+        ids = [s["id"] for s in sections]
+        assert len(ids) == len(set(ids))
+        for s in sections:
+            assert re.fullmatch(r"[a-z0-9][a-z0-9-]*", s["id"]) and s["title"].strip()
+            assert set(s) <= {"id", "title", "paragraphs", "table", "points"}
+            texts = [*s.get("paragraphs", []), *s.get("points", [])]
+            if "table" in s:
+                rows = table(s["table"])
+                texts += [v for row in rows for v in row.values()]
+            assert texts and all(isinstance(t, str) for t in texts)

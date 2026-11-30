@@ -351,6 +351,28 @@ export function llms(snapshot) {
   );
 }
 
+/** A snapshot's hand-written notes, one section each: paragraphs, a table of text, and points. */
+export function notes(list) {
+  return list
+    .filter((note) => /^[a-z0-9][a-z0-9-]*$/.test(note.id ?? "") && note.title)
+    .map((note) => {
+      const fields = note.table?.fields ?? [];
+      return section(
+        `note-${note.id}`,
+        note.title,
+        null,
+        ...(note.paragraphs ?? []).map((text) => el("p", {}, text)),
+        fields.length
+          ? table({
+              columns: fields.map((label, i) => ({ label, header: i === 0, num: i > 0, value: (row) => row[i] })),
+              rows: note.table.rows ?? [],
+            })
+          : null,
+        (note.points ?? []).length ? el("ul", {}, note.points.map((text) => el("li", {}, text))) : null,
+      );
+    });
+}
+
 export function fig7(snapshot) {
   const all = snapshot.curves.filter((r) => r.figure === "fig7");
   if (!all.length) return null;

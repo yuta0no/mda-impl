@@ -51,6 +51,21 @@ export async function loadIndex() {
 }
 
 /**
+ * The hand-written notes of a snapshot, from `results/notes.json`: `[{id, title, paragraphs,
+ * table, points}]`. They are prose about its results, and no number of the report. A snapshot
+ * without notes, or a file that cannot be read, gives none.
+ */
+export async function loadNotes(name) {
+  try {
+    const file = await getJSON(`${RESULTS}/notes.json`);
+    const list = file.notes?.[name];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
  * One snapshot's data, but for its worlds' files, which `loadWorld` fetches when one is shown.
  * `entry` is the snapshot's entry of the index: a name that is not listed is never fetched.
  */
