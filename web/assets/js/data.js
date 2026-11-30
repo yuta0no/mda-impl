@@ -137,9 +137,9 @@ export function seriesOf(snapshot, figure, key) {
   return snapshot.series.find((s) => s.figure === figure && s.series === key);
 }
 
-/** An arm's label outside a figure: the paper's name for it where it has one, else its name. */
+/** An arm's label outside a figure: the paper's name for it where it has one, else its LLM's, else its name. */
 export function armLabel(snapshot, arm) {
-  for (const figure of ["fig2a", "fig6"]) {
+  for (const figure of ["fig2a", "fig6", "llms"]) {
     const series = seriesOf(snapshot, figure, arm);
     if (series) return series.label;
   }
@@ -148,7 +148,7 @@ export function armLabel(snapshot, arm) {
 
 /** An arm's style outside a figure: that of the first figure it is drawn in, else `fallback`. */
 export function armStyle(snapshot, arm, fallback) {
-  for (const figure of ["fig2a", "fig6"]) {
+  for (const figure of ["fig2a", "fig6", "llms"]) {
     const series = seriesOf(snapshot, figure, arm);
     if (series) return series;
   }

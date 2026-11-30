@@ -1514,3 +1514,44 @@ def test_published_index_lists_snapshots_that_have_their_data():
             assert read(site / "data" / "worlds" / f"{row['world']}.json")["world"] == row["world"]
         for row in table(aggregates["figures"]):
             assert (site / "figs" / row["file"]).is_file()
+
+
+# -- The LLM figure --------------------------------------------------------------------------------
+
+
+def test_a_snapshot_holds_the_llm_figure_of_a_report_that_has_one(tmp_path):
+    runs = make_runs(tmp_path / "runs")
+    other = tmp_path / "elsewhere" / "other-llm"  # an arm given by path, with no manifest
+    shutil.copytree(runs / "fixed-random", other)
+    summary = make_report(
+        runs, tmp_path / "reports", formats=("png", "pdf"), llms=["hybrid", str(other), "fixed"]
+    )
+    site = write_snapshot(tmp_path / "web" / "results" / "llms", summary, now=NOW)
+    aggregates = read(site / "data" / "aggregates.json")
+    s = json.loads((tmp_path / "reports" / "summary.json").read_text())["llms"]
+    names = (("hybrid", "hybrid"), (str(other), "other-llm"), ("fixed", "fixed"))
+    want = {
+        ("llms", panel, name, name, *r)
+        for spec, name in names
+        for panel in ("nmsle", "pass")
+        for r in estimate_rows(s[f"{panel}_{spec}"])
+    }
+    got = {tuple(r.values()) for r in table(aggregates["curves"]) if r["figure"] == "llms"}
+    assert got == want and want
+    assert aggregates["cohorts"]["llms"] == {"cells": s["cells"], "worlds": s["worlds"]}
+    series = {r["series"]: r for r in table(aggregates["series"]) if r["figure"] == "llms"}
+    assert list(series) == ["hybrid", "other-llm", "fixed"]
+    assert [r["label"] for r in series.values()] == [s["labels"][spec] for spec, _ in names]
+    assert series["other-llm"]["label"] == "other-llm"
+    assert (series["hybrid"]["hue"], series["fixed"]["hue"]) == ("blue", "grey")
+    assert str(tmp_path) not in (site / "data" / "aggregates.json").read_text()
+    figures = {r["file"] for r in table(aggregates["figures"]) if r["figure"] == "llms"}
+    assert figures == {"llms.png", "llms.pdf"}
+    assert (site / "figs" / "llms.png").is_file()
+
+
+def test_a_snapshot_without_the_llm_figure_has_none_of_it(published):
+    aggregates = published.data("aggregates")
+    assert "llms" not in aggregates["cohorts"]
+    assert not [r for r in table(aggregates["curves"]) if r["figure"] == "llms"]
+    assert not [r for r in table(aggregates["series"]) if r["figure"] == "llms"]

@@ -1501,3 +1501,107 @@ def test_report_gives_the_constants_of_each_arm_with_run_logs(tmp_path):
     assert "Constants of the true form, 2 canonical cells" in text
     assert "B=5: in the pool of 1/2 cells, with the largest weight in 1; 2 constants" in text
     assert "median 10.00%, 90th percentile 18.00%, largest 20.00%" in text
+
+
+# -- The LLM figure --------------------------------------------------------------------------------
+
+
+def test_llm_label_is_the_model_of_the_manifest(tmp_path):
+    from mda.analysis import NO_LLM_LABEL, llm_label
+
+    def arm(name: str, manifest: Any) -> Path:
+        out = tmp_path / name
+        out.mkdir()
+        if manifest is not None:
+            (out / "manifest.json").write_text(json.dumps(manifest))
+        return out
+
+    assert llm_label(arm("a", {"proposer": "llm", "model": "Qwen/Qwen3.5-27B"})) == "Qwen3.5-27B"
+    assert (
+        llm_label(arm("b", {"proposer": "llm", "model": "claude-haiku-5-5"})) == "claude-haiku-5-5"
+    )
+    # The fixed library's config names the default model, which it never calls
+    assert llm_label(arm("c", {"proposer": "null", "model": "claude-haiku-5-5"})) == NO_LLM_LABEL
+    assert llm_label(arm("no-manifest", None)) == "no-manifest"
+    assert llm_label(arm("baseline", {"baseline": "scilab", "model": "m"})) == "baseline"
+    (tmp_path / "broken").mkdir()
+    (tmp_path / "broken" / "manifest.json").write_text("{")
+    assert llm_label(tmp_path / "broken") == "broken"
+
+
+def test_report_draws_the_llm_figure_only_when_asked(runs, tmp_path):
+    plain = report(
+        runs, tmp_path / "plain", worlds=[C0, C10], seeds=[0, 1], n_boot=50, say=lambda _: None
+    )
+    assert "llms" not in plain and not (tmp_path / "plain" / "llms.png").exists()
+    assert plain["settings"]["llms"] == []
+
+    (runs / "hybrid" / "manifest.json").write_text(
+        json.dumps({"proposer": "llm", "model": "Org/Model-9B"})
+    )
+    lines: list[str] = []
+    out = tmp_path / "llms"
+    s = report(
+        runs,
+        out,
+        worlds=[C0, C10],
+        seeds=[0, 1],
+        llms=["hybrid", "fixed", "icl-mda", "absent"],
+        llm_budgets=[5, 10, 25],
+        n_boot=50,
+        say=lines.append,
+    )
+    text = "\n".join(lines)
+    assert "no logs for absent; left out" in text
+    assert "icl-mda: evaluated at B = 5, 25 only; drawn there" in text
+    assert "absent" in s["missing_arms"]
+    llms = s["llms"]
+    assert llms["arms"] == ["hybrid", "fixed", "icl-mda"]
+    assert llms["labels"] == {"hybrid": "Model-9B", "fixed": "fixed", "icl-mda": "icl-mda"}
+    # The cohort: the cells finite in every arm drawn; icl-mda is infinite at B = 25 in seed 1
+    cells = grid_cells([C0, C10], [0, 1])
+    arms = {n: load_arm(runs / n) for n in llms["arms"]}
+    common = cohort(list(arms.values()), cells, [5, 10, 25])
+    assert (llms["cells"], llms["worlds"]) == (len(common), 2) == (2, 2)
+    want = aggregate_nmsle(
+        nmsle_values(arms["hybrid"], common, [5, 10, 25]),
+        [w for w, _ in common],
+        [5, 10, 25],
+        n_boot=50,
+    )
+    assert llms["nmsle_hybrid"] == want.to_dict()
+    assert llms["nmsle_icl-mda"]["budgets"] == [5, 25]
+    # Pass rates are over the whole grid, and an arm without passes has none
+    passes = aggregate_pass(
+        pass_values(arms["fixed"], cells, [5, 10, 25]),
+        [w for w, _ in cells],
+        [5, 10, 25],
+        n_boot=50,
+    )
+    assert llms["pass_fixed"] == passes.to_dict()
+    assert "pass_icl-mda" not in llms
+    assert s["figures"]["llms.png"] == str(out / "llms.png")
+    assert (out / "llms.png").stat().st_size > 5_000
+    # The other figures do not change with it
+    assert s["fig6"] == plain["fig6"] and s.get("fig2a") == plain.get("fig2a")
+
+
+def test_cli_report_takes_the_arms_and_budgets_of_the_llm_figure(runs, tmp_path, capsys):
+    out = tmp_path / "out"
+    args = [
+        "report",
+        "--runs",
+        str(runs),
+        "--out",
+        str(out),
+        "--worlds",
+        "c0,c10",
+        "--seeds",
+        "0,1",
+    ]
+    assert main([*args, "--n-boot", "20", "--llms", "hybrid,fixed", "--llm-budgets", "5,10"]) == 0
+    summary = json.loads((out / "summary.json").read_text())
+    assert summary["settings"]["llms"] == ["hybrid", "fixed"]
+    assert summary["settings"]["llm_budgets"] == [5, 10]
+    assert summary["llms"]["pass_hybrid"]["budgets"] == [5, 10]
+    assert "LLMs: the hybrid arm per LLM" in capsys.readouterr().out

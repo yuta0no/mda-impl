@@ -35,14 +35,14 @@ function commit(sha) {
 }
 
 /** Links to a figure's static twins, drawn by `mda-impl report` in the paper's layout. */
-function staticLinks(snapshot, figure) {
+function staticLinks(snapshot, figure, lead = "The same figure in the paper's layout: ") {
   const files = snapshot.figures.filter((f) => f.figure === figure);
   if (!files.length) return null;
   const links = files.flatMap((f, i) => [
     i ? " · " : "",
     el("a", { href: `${snapshot.base}/figs/${f.file}` }, f.file.split(".").pop().toUpperCase()),
   ]);
-  return el("p", { class: "note" }, "The same figure in the paper's layout: ", links);
+  return el("p", { class: "note" }, lead, links);
 }
 
 /** One of the paper's numbers as text, in its own unit, with where the paper gives it. */
@@ -311,6 +311,43 @@ export function fig6(snapshot) {
     el("div", { class: "grid-2" }, nmsle?.element, pass?.element),
     contrastsTable(snapshot, "fig6"),
     staticLinks(snapshot, "fig6"),
+  );
+}
+
+/** The hybrid arm per LLM, which is not a figure of the paper: only in a snapshot that has it. */
+export function llms(snapshot) {
+  const cohort = snapshot.cohorts.llms;
+  const nmsle = curvesCard(snapshot, {
+    figure: "llms",
+    panel: "nmsle",
+    title: "Predictive error",
+    sub: cohort ? `nMSLE on ${fmt.count(cohort.cells)} cells finite in every arm drawn` : null,
+    y: { title: "nMSLE (log scale)", short: "nMSLE", log: true },
+    height: 280,
+  });
+  const pass = curvesCard(snapshot, {
+    figure: "llms",
+    panel: "pass",
+    title: "Benchmark pass rate",
+    sub: "Over every cell of the grid; higher is better",
+    y: { title: "Pass rate", percent: true },
+    height: 280,
+  });
+  if (!nmsle && !pass) return null;
+  return section(
+    "llms",
+    "The hybrid arm on other LLMs",
+    "The same agent with another LLM proposing its laws, one line per LLM. This comparison is ours: the paper has no such figure.",
+    el("div", { class: "grid-2" }, nmsle?.element, pass?.element),
+    cohort
+      ? el(
+          "p",
+          { class: "note" },
+          `Cohort: ${fmt.plural(cohort.cells, "cell")} in ${fmt.plural(cohort.worlds, "world")}, finite in every arm drawn. ` +
+            `Seeds are averaged within a world, and worlds combined by a geometric mean. Bands: ${intervalNote(snapshot)}.`,
+        )
+      : null,
+    staticLinks(snapshot, "llms", "The same figure as an image: "),
   );
 }
 
