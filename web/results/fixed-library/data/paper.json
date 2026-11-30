@@ -1,0 +1,25 @@
+{
+ "schema": 1,
+ "paper": {
+  "title": "Model Discovery Agent: LLM-assisted Bayesian experiment design for data-efficient discovery of mechanistic world models",
+  "arxiv": "2608.09696v5",
+  "url": "https://arxiv.org/abs/2608.09696v5"
+ },
+ "numbers": {
+  "fields": ["id", "quantity", "budget", "value", "lo", "hi", "unit", "source", "where"],
+  "rows": [
+   ["pass_rate/hybrid/20", "pass_rate", 20, 74.9, null, null, "percent", "text", "App. B.4"],
+   ["pass_rate/hybrid/25", "pass_rate", 25, 78.4, null, null, "percent", "text", "App. B.4"],
+   ["pass_rate/scilab/20", "pass_rate", 20, 15.8, null, null, "percent", "text", "App. B.4"],
+   ["pass_rate/scilab/25", "pass_rate", 25, 15.8, null, null, "percent", "text", "App. B.4"],
+   ["nmsle_ratio/hybrid/scilab/20", "nmsle_ratio", 20, 0.00624, 0.00263, 0.0158, "ratio", "text", "App. B.4"],
+   ["nmsle_ratio/hybrid/scilab/25", "nmsle_ratio", 25, 0.00351, 0.00152, 0.0083, "ratio", "text", "App. B.4"],
+   ["pass_difference/hybrid/fixed/all", "pass_difference", 15, 33.3, 22.8, 43.9, "points", "text", "Fig. 6 caption"],
+   ["pass_difference/hybrid/fixed/compound", "pass_difference", 15, 39.6, 27.8, 51.4, "points", "text", "Fig. 6 caption"],
+   ["nmsle_ratio/hybrid/fixed/all", "nmsle_ratio", 15, 0.059, 0.032, 0.109, "ratio", "text", "Fig. 6 caption"],
+   ["nmsle_ratio/hybrid/fixed/compound", "nmsle_ratio", 15, 0.0356, 0.0185, 0.0681, "ratio", "text", "Fig. 6 caption"],
+   ["nmsle_ratio/cma/random/BIC (fitted τ)", "nmsle_ratio", 15, 0.314, 0.127, 0.698, "ratio", "text", "Fig. 7 caption"],
+   ["nmsle_ratio/cma/random/SMC", "nmsle_ratio", 15, 0.132, 0.061, 0.287, "ratio", "text", "Fig. 7 caption"]
+  ]
+ }
+}

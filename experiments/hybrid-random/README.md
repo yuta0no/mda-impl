@@ -83,7 +83,7 @@ The arm is published in the snapshot `random-design` of the results site, in `we
 uv run mda-impl report --format png,pdf --out reports/random-design --site web/results/random-design --title "Figs. 2 and 7: the three baselines and random design"
 ```
 
-- **On the site.** <https://yuta0no.github.io/mda-impl/snapshot.html?s=random-design>, once the snapshot is in `main`. It is then the newest, so the front page draws its results from it.
+- **On the site.** <https://yuta0no.github.io/mda-impl/snapshot.html?s=random-design>, The front page draws its results from the newest snapshot, which was this one until [`fixed-library`](../fixed/README.md) ("Outputs").
 - **What it holds.** 67 files, 2.6 MB: the four arms of Fig. 2a as in the snapshot `fig2`, with the same numbers, and this arm: its pass rates, each cell's curve, and Fig. 7 with the ratio at $B = 15$. The ratios at the other budgets and the paired pass differences are on this page alone.
 - **New since `fig2`.** Each world's true law, the laws the hybrid arm ends with and their fitted constants, and the error of the constants in the canonical worlds (spec D30). `fig2` was written before the report had them, and a snapshot is not rewritten.
 - **Code.** The report was run at `f7308c7` with a clean tree, after `main` (with `feat/site-constants` and `feat/vllm-client`) was merged into this branch.
