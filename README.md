@@ -2,6 +2,8 @@
 
 This repository implements [Model Discovery Agent (MDA)](https://arxiv.org/abs/2608.09696).
 
+The results are published at <https://yuta0no.github.io/mda-impl/>, with interactive figures (see [The results site](#the-results-site)).
+
 ## Development
 
 The project is managed with [uv](https://docs.astral.sh/uv/), which also installs the Python version in `.python-version` (3.12) if it is missing. CI tests on Python 3.12 and 3.13.
@@ -118,6 +120,22 @@ uv run mda-impl report --storyboard hybrid/c10/0 --storyboard-budgets 3-15
 - **Numbers.** Pass rates at B = 15, 20 and 25 over all 171 cells, a missing log counting as a failure; the hybrid minus fixed pass rate at B = 15, over all worlds and over the 48 compound ones; paired nMSLE ratios at B = 15, hybrid/fixed and CMA-ES/random; and the paired hybrid/SciLab ratio at B = 20 and 25. The paper's values are printed next to ours where it gives them.
 - **Aggregation.** nMSLE is averaged over the seeds of a world, then geometrically over worlds (Fig. 7: geometrically over cells), on the cells where every arm compared is finite at every budget shown. With the `scilab` arm among them, Fig. 2a's cohort follows the paper's rule, the cells where LLM-AutoSciLab can be evaluated at every budget (115 of its 171); without it, the report says the cohort is not the paper's. Intervals are 95% percentile intervals over 5,000 world-bootstrap replicates; `--n-boot`, `--level` and `--boot-seed` change them, and `--ratio curve-ratio` the paired-ratio estimator. See spec §7, D19 and D21–D24.
 - **Arms.** An arm is the name of its out dir under `--runs`, or a path. The defaults are `--fig2a hybrid,scilab,icl-mda,icl-llm`, `--fig6 hybrid,fixed` and, for Fig. 7, the backends `BIC (fitted τ)=hybrid,hybrid-random`, `SMC=smc,smc-random` and `BIC, fixed library=fixed,fixed-random`; repeat `--fig7 LABEL=CMA,RANDOM` to choose others. Logs that are not `RunLog`s, such as the baselines', are read for their nMSLE: they need `world`, `seed` and, per step, `budget` and `eval.nmsle`. When every step also has `eval.passed`, as in the SciLab logs, the passes are read too.
+
+### The results site
+
+The site at <https://yuta0no.github.io/mda-impl/> is the directory `web/`: hand-written HTML, CSS and JS, served as it is by GitHub Pages, with no build step. `mda-impl report --site` writes a report into it as a **snapshot**: the data of one report, kept as it was, in a directory of its own.
+
+```sh
+uv run mda-impl report --site web/results/fig2 --title "Fig. 2, all four arms"   # a new snapshot, named fig2
+python -m http.server -d web                                                      # preview at http://localhost:8000
+```
+
+- **What is written.** `web/results/<name>/data/`, the report's numbers as JSON tables (pass rates, curves, contrasts and cohorts; each cell's nMSLE and pass; the storyboard of every cell of the storyboard's arm; the paper's numbers; and where it all comes from: code versions, arms, cells done and failed, LLM calls and cost). `web/results/<name>/figs/`, the report's static figures as PNG and PDF. And an entry in `web/results/index.json`, the list of snapshots, newest first. The report itself is written to `--out` as before.
+- **What is not.** Run logs, transcripts, the reply cache, command lines and paths stay out: the site is public.
+- **Snapshots are not rewritten.** `--site` refuses a directory that exists, so that a link to a snapshot keeps showing the same numbers. A rerun of the report goes in a new snapshot; `--overwrite` replaces one that was not published yet.
+- **Publishing.** Commit the snapshot and open a pull request. The site is deployed from `main` by `.github/workflows/pages.yml`, which on a pull request only checks the site (`tests/test_site.py`, and that each JS module parses).
+- **The pages.** `index.html` is the write-up: its prose is in the HTML, and its numbers and figures come from the snapshot that `<body data-snapshot="...">` names, or from the newest when it names none. `snapshot.html?s=<name>` shows any snapshot in full: pass rates, the figures, each world's curves and storyboards, and its provenance. The pages fetch their data, so they need a server: opening the files directly does not work.
+- **The figures** are drawn by `web/assets/js/` with Vega-Lite, loaded from jsDelivr at exact versions with their hashes. The JS draws and formats; it computes no statistic (spec §7, "Publication").
 
 
 ## API cost

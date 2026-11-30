@@ -4,12 +4,14 @@
     mda-impl icl --arm icl-mda --source runs/hybrid --batch --jobs 24
     mda-impl scilab --arm scilab --jobs 16
     mda-impl report --runs runs --out reports
+    mda-impl report --site web/results/fig2 --title "Fig. 2, all four arms"
 
 `run` runs one arm over a grid of worlds × seeds with `mda.grid.run_grid`, and resumes where an
 earlier run with the same arm stopped. `icl` does the same for an ICL baseline with
 `mda.icl.run_icl_grid`, and `scilab` for the LLM-AutoSciLab baseline with
 `mda.scilab.run_scilab_grid`. `report` aggregates the arms' logs and draws the figures with
-`mda.analysis.report`. Paths are relative to the current directory, which is meant to be the
+`mda.analysis.report`, and with `--site` also writes the report as a snapshot of the results site
+with `mda.site.write_snapshot`. Paths are relative to the current directory, which is meant to be the
 repository root: arms are read from `configs/<arm>.json` (ICL arms from `configs/icl/<arm>.json`,
 the SciLab arm from `configs/scilab/<arm>.json`), logs go to `runs/<arm>/`, and LLM replies are
 cached in `cache/`. The API key is read from `.env`.
@@ -391,13 +393,39 @@ def _add_report(commands: "argparse._SubParsersAction[argparse.ArgumentParser]")
         default=["png"],
         help="figure formats, such as png,pdf (default: png)",
     )
+    report.add_argument(
+        "--site",
+        type=Path,
+        metavar="DIR",
+        help="also write the report as a snapshot of the results site: its data and figures in "
+        "DIR, such as web/results/fig2, whose name is the snapshot's, and an entry in the "
+        "index.json beside DIR. The figures are then drawn as png and pdf as well",
+    )
+    report.add_argument(
+        "--title", help="with --site: the snapshot's title in the site's list (default: its name)"
+    )
+    report.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="with --site: replace the snapshot DIR if it exists. A published snapshot is not "
+        "meant to be rewritten: a rerun of the report belongs in a new one",
+    )
     report.set_defaults(run=_report)
 
 
 def _report(args: argparse.Namespace, command: list[str]) -> int:
     from mda.analysis import FIG7_BACKENDS, report
 
-    report(
+    formats = args.format
+    if args.site is None:
+        if args.title is not None or args.overwrite:
+            raise ValueError("--title and --overwrite go with --site")
+    else:
+        from mda.site import check_target, write_snapshot
+
+        check_target(args.site, overwrite=args.overwrite)  # before the report is computed
+        formats = list(dict.fromkeys([*args.format, "png", "pdf"]))  # the site links both
+    summary = report(
         args.runs,
         args.out,
         worlds=select_worlds(args.worlds),
@@ -414,9 +442,15 @@ def _report(args: argparse.Namespace, command: list[str]) -> int:
         level=args.level,
         seed=args.boot_seed,
         ratio=args.ratio,
-        formats=args.format,
+        formats=formats,
         say=print,
     )
+    if args.site is not None:
+        site = write_snapshot(args.site, summary, title=args.title, overwrite=args.overwrite)
+        n_files = sum(p.is_file() for p in site.rglob("*"))
+        print(
+            f"\nSnapshot {site.name}: {n_files} files in {site}, listed in {site.parent / 'index.json'}"
+        )
     return 0
 
 

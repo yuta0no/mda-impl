@@ -20,7 +20,7 @@ LLM-AutoSciLab was out of scope until `feat/scilab` (§12): Fig. 2a needs its cu
 
 ## Current state
 
-This is `main` with branches 1 to 10 of the plan merged, the last two being `feat/analysis` (#16) and `feat/icl` (#17), and with `feat/scilab` (12). `feat/smc` (11, parked), `exp/chembench` (13) and `feat/site` (14) remain. `exp/chembench` has been cut for the pilots, which need no new code. Results are published only once `feat/site` is merged.
+This is `main` with branches 1 to 10 of the plan merged, the last two being `feat/analysis` (#16) and `feat/icl` (#17), and with `feat/scilab` (12). `feat/site` (14) is built on this branch. `feat/smc` (11, parked) and `exp/chembench` (13) remain. `exp/chembench` has been cut for the pilots and the runs, which need no new code; it publishes its results as snapshots of the site (§14).
 
 | Module | Contents | Merged in |
 | --- | --- | --- |
@@ -59,7 +59,12 @@ This is `main` with branches 1 to 10 of the plan merged, the last two being `fea
 | `mda.cli` | `mda-impl scilab` | `feat/scilab` |
 | `mda.analysis` | Fig. 2a's SciLab curve and cohort, the passes of a log that records them, and the hybrid/SciLab ratio at $B = 20$ and 25 | `feat/scilab` |
 | `configs/scilab/` | The baseline's arm file, `scilab.json` | `feat/scilab` |
+| `mda.site` | `write_snapshot` and `check_target`: a report as a snapshot of the results site, JSON data and the static figures; `paper_numbers` | `feat/site` |
+| `mda.cli` | `mda-impl report --site DIR --title TEXT --overwrite` | `feat/site` |
+| `mda.analysis` | `report`'s summary records its full settings, and the arms and cells of Fig. 2a's cohort | `feat/site` |
+| `web/` | The results site: `index.html` (the write-up), `snapshot.html` (any snapshot), `assets/site.css`, `assets/js/` (seven ES modules), and `results/index.json`, the list of snapshots, empty until `exp/chembench` adds one | `feat/site` |
 | CI | pre-commit, ty, and pytest on Python 3.12 and 3.13 | `dev/ci` (#2), `dev/ty` (#3) |
+| CI | `pages.yml`: checks the site on a pull request, and deploys `web/` to GitHub Pages from `main` | `feat/site` |
 | Tooling | ty as a pre-commit hook, and the Development section of the README | `dev/ty-precommit` (#5) |
 
 ## Target layout
@@ -85,11 +90,11 @@ src/mda/
   _vendor/      feat/chembench    upstream LLM-AutoSciLab: the ChemBench oracle (done)
                 feat/scilab       upstream LLM-AutoSciLab: its discovery loop, equation learner, selector and prompts (done)
   analysis.py   feat/analysis     aggregation, world bootstrap, figures and tables (done)
-  site.py       feat/site         a report as a site snapshot: tidy JSON data and provenance, no HTML
+  site.py       feat/site         a report as a site snapshot: tidy JSON data and provenance, no HTML (done)
 configs/        arm files: fixed.json, hybrid.json and their random-design twins (feat/runner, done); icl/ (feat/icl, done); scilab/ (feat/scilab, done); the other arms' (feat/smc, exp/chembench)
 runs/, cache/   generated run logs and LLM replies; git-ignored
-web/            the results site, hand-written HTML, CSS and JS, served as is (feat/site); web/results/, the snapshots' data (exp/chembench)
-.github/workflows/pages.yml   checks the site, and deploys web/ from main (feat/site)
+web/            the results site, hand-written HTML, CSS and JS, served as is (feat/site, done); web/results/, the snapshots' data (exp/chembench)
+.github/workflows/pages.yml   checks the site, and deploys web/ from main (feat/site, done)
 ```
 
 One `update_state` call, in the primary arm:
@@ -132,7 +137,7 @@ flowchart TD
     icl --> exp
     smc --> exp
     scilab --> exp
-    analysis --> site["feat/site"]
+    analysis --> site["feat/site (done)"]
     scilab --> site
     site --> exp
 ```
@@ -158,7 +163,7 @@ There are three tracks, which can proceed in parallel:
 | 11 | `feat/smc` | Tempered-SMC control | 3, 4 | M3 |
 | 12 | `feat/scilab` (done) | LLM-AutoSciLab baseline, with the paper's common-validation selector | 7, 9, 10 | M3 |
 | 13 | `exp/chembench` | Frozen configs, pilots, full runs, the results published on the site | 8, 9, 10, 11, 12, 14 | M4 |
-| 14 | `feat/site` | The results site on GitHub Pages, in HTML, CSS and JS: report snapshots with interactive figures | 9, 12 | M4 |
+| 14 | `feat/site` (done) | The results site on GitHub Pages, in HTML, CSS and JS: report snapshots with interactive figures | 9, 12 | M4 |
 
 ### 1. `feat/fit` (done)
 
@@ -569,38 +574,55 @@ Fig. 2a has a fourth curve, "SciLab: common validation", and restricts every met
 - **Publishing.** Each snapshot (the hybrid pilot, then each arm's full run, then Fig. 2 as a whole) reaches `main`, and so the site, through its own small PR from this branch. This departs from one PR per branch, so that other people see results while the runs go on, and see only results that were reviewed.
 - **Raw data.** Raw run logs, transcripts, manifests and the LLM cache stay out of git, as before. The site publishes only what a snapshot's page shows and its data files (§14).
 
-### 14. `feat/site`
+### 14. `feat/site` (done)
 
 - **Why.** Results are shared on a site at `https://yuta0no.github.io/mda-impl/`, rather than as a Markdown file and PNGs in the repo. Its figures are interactive: a reader can hover over a point to get its value and interval, hide arms, and open any world or cell, not only the ones the paper shows.
 - **Visibility.** The repo is public, so the site is public too: GitHub Pages serves private sites only on Enterprise plans. Anything that should not be public stays off it, as the raw data does (§13).
-- **Scope.**
-  - **The site.** It is a static site written by hand in HTML, CSS and JS, in `web/`, with no static-site generator and no build step: what is in `web/` is what is served. The pages:
-    - `web/index.html`, the front page and the write-up (§13): what the project is, the headline numbers, the figures of the snapshot it names, and the deviations from the paper. Its prose is written in the HTML; its numbers are not typed in but read from the snapshot's data.
-    - `web/snapshot.html?s=<snapshot>`, one page for every snapshot: provenance, the pass-rate table, and every figure. One page serves them all, so a new snapshot needs no new HTML.
-    - `web/results/index.json`, the list of snapshots, newest first, which the pages read to link them. `--site` adds each snapshot to it.
-    - The spec, this blueprint and the cost estimate stay Markdown in `docs/`, linked from the site to their GitHub views, which render their math and Mermaid diagrams.
-  - **Snapshots.** `mda-impl report --site web/results/<snapshot>` writes the report as before and, beside it, the snapshot's data (`mda/site.py`). Python writes data only, never HTML:
-    - `data/*.json`, tidy tables, one row per value: each arm's nMSLE and pass per cell and budget, each aggregate with its interval and counts, the cohort, the contrasts, the paper's numbers of spec §8 (each marked as reported in the text or read off a figure), and the storyboard of every hybrid cell. The numbers are those of `summary.json`, from the same estimators; the site's JS computes no statistic. Non-finite numbers are the strings of a run log. Each file carries a `schema` version, which the JS checks.
-    - `figs/*.png` and `*.pdf`, the static figures of `report`, which follow the paper's layout, for comparison by eye and for printing. The page links them beside each interactive figure.
-    - Provenance, in `data/provenance.json`: the snapshot's name and date, the git SHA the report and each arm's runs used and whether their trees were dirty, each arm's file, hash, model and cell counts (done, failed, missing), its LLM totals (calls, tokens, cost) from the manifests, and the report's settings. Only these fields of a manifest are published, not its command lines or paths.
-    - A snapshot is not rewritten once it is published: a rerun of the report goes in a new snapshot. `--site` refuses a snapshot dir that exists, unless given `--overwrite`.
-  - **The JS.** Plain ES modules in `web/assets/js/`, with no framework and no bundler. `data.js` fetches and checks a snapshot's files; `figures.js` builds each figure's Vega-Lite 5 spec from the data and draws it with vega-embed; one module per page wires up the controls. Vega, Vega-Lite and vega-embed are loaded from jsDelivr at pinned versions. They are the only third-party code. The figures:
-    - Fig. 2a: the four curves with their 95% bands, on a log axis, with the cohort's counts; a tooltip with the value, interval and counts; a legend that hides and shows arms; and the paper's reported values (the 15.8% pass rate, the ratios at $B = 20$ and 25) beside ours.
-    - A world explorer: pick a world, or filter by canonical and compound, to get each seed's nMSLE against $B$ for every arm, and its passes at $B$ = 15, 20 and 25.
-    - The storyboard (Fig. 2b) of any hybrid cell, chosen by world and seed, with `hybrid/c10/0` first: stacked weights with each law's expression in the tooltip, expansions marked with their counts, and nMSLE and the pool size below.
-    - Pass rates: ours against the paper's, with intervals, and a world × arm grid of passes at a chosen $B$.
-    - Figs. 6 and 7, once their arms have logs.
-  - **The CSS.** One stylesheet, `web/assets/site.css`. Its colours are tokens on `:root`, with a dark theme under `prefers-color-scheme`. The figures' colours come from the dataviz palette already used by `report`, so a site figure and its static twin look the same. The layout works at phone width, so it can be read on a phone.
-  - **Deployment.** `.github/workflows/pages.yml`: on a push to `main` that touches `web/**`, or by hand, it uploads `web/` with `actions/upload-pages-artifact` and deploys it with `actions/deploy-pages`. On a pull request it runs only the checks below, so a PR that breaks the site fails. The site deploys from `main` only (§13, "Publishing"). Once, by hand: Settings → Pages → Source: GitHub Actions.
-  - The README links the site.
-  - Local preview: `python -m http.server -d web`. The pages fetch their data, so opening them as `file://` does not work.
+- **Scope.** As built:
+  - **The site**, `web/`: a static site written by hand in HTML, CSS and JS, with no static-site generator and no build step. What is in `web/` is what is served.
+    - `index.html`, the front page and the write-up (§13). Its prose is in the HTML: what the experiment is, and how this reproduction differs from the paper. Its results are filled in from the snapshot that `<body data-snapshot="...">` names, or from the newest when it names none, so the prose and the snapshot it discusses change in one commit: the headline numbers (the hybrid arm's pass rates and the Fig. 2a contrasts that the paper reports a number for, each beside the paper's), Fig. 2a, and the storyboard of the report's Fig. 2b cell. Below, the list of snapshots.
+    - `snapshot.html?s=<name>`, one page for every snapshot, and the newest without `s`. In order: what to read with care (a report or a run made with uncommitted changes, cells that failed or were not run), the pass rates, Fig. 2a with its cohort and contrasts, Figs. 6 and 7 when their arms have logs, the passes of every world, one world at a time (each seed's curves, its passes, a storyboard), and the provenance. `&w=<world>&seed=<n>` opens the world and the storyboard's seed, and the address follows the reader's choice, so a view can be linked.
+    - `results/index.json`, the list of snapshots, newest first. It is empty on this branch: the snapshots are `exp/chembench`'s (§13), and both pages say so when there is none.
+    - The spec, this blueprint and the cost estimate stay Markdown in `docs/`, linked from the site's footer to their GitHub views.
+  - **Snapshots**, `mda/site.py`. `write_snapshot(site_dir, summary, *, title, overwrite, now)` takes the summary that `report` returned, reads the arms' out dirs again for the per-cell values, the storyboards and the manifests, and writes data only, never HTML:
+    - `data/aggregates.json`: the tables `pass_rates`, `curves` (Figs. 2a, 6 and 7, each curve with its interval and counts), `contrasts` (the paired ratios and pass differences), `series` (each curve's label and its style in the static figure: hue, line style, marker) and `figures` (the static files), and `cohorts` (Fig. 2a's cells and whether the rule is the paper's; the counts of Figs. 6 and 7).
+    - `data/passes.json`: each cell's pass at the budgets of the pass rates, for the arms whose logs record passes: true, false, or null for a cell without a log.
+    - `data/worlds/<world>.json`: each arm's nMSLE and pass per seed and budget, as its logs have them, and the storyboard (D24) of each of the world's cells in the storyboard's arm: its top laws with their expressions, the weights, and per budget the nMSLE, the pool size and the laws an expansion kept. One file per world, fetched when the world is shown, so a page loads little and no file comes near the 500 KB that the pre-commit hook allows.
+    - `data/paper.json`: the paper's numbers of spec §8, each with its unit, the budget it is reported at, whether it is printed in the paper ("text") or read off a figure ("figure"; none so far), and where (App. B.4, the captions of Figs. 6 and 7; checked against the TeX source). A row of ours names the paper's number it is shown next to.
+    - `data/provenance.json`: the snapshot's name, title and date; the git SHA of the code that wrote the report, and whether its tree was dirty, the snapshots' directory apart: a snapshot that is written there and not yet committed is data, not code (`_code_state`); the grid, each world with its kind; the report's settings; and per arm its kind, hash, proposer or baseline, LLM provider and model, the cells done, failed and not run, each run's start, end, SHA and dirty flag, and the LLM and batch totals summed over the runs.
+    - `figs/`: the report's static figures, as PNG and PDF.
+    - A table is `{"fields": [...], "rows": [[...]]}`, one row per value and per line of the file, which keeps a diff readable. Non-finite numbers are the strings of a run log. Every file has `"schema": 1`, which the JS checks.
+    - **What stays private.** Of a manifest, only the fields above are read: no command line, no path, no batch ID. An arm that the report was given by path is published under its out dir's name, and two arms with one name are refused.
+    - **Not rewritten.** `check_target` refuses a snapshot directory that exists, a name that is not one URL and path segment (lower-case letters, digits, `.`, `_`, `-`), and an index that cannot be read, before anything is computed. The snapshot is built beside its place and renamed there, and the index is replaced atomically, so a failure leaves no partial snapshot and no entry; with `overwrite`, the old snapshot is put back if the swap fails.
+    - **The paper's numbers** are named next to ours only for the paper's arms and at the budget the paper reports them. This is stricter than the text of `report`, which prints the paper's $B = 15$ numbers next to a contrast at any `--budget`.
+    - **Deviations from the plan above.** The per-cell values are one file per world, not one table, for the reason given. An arm is identified by its name, which is its arm file's stem, and its hash: a manifest does not record the file's path.
+  - `mda/analysis.py`: `report`'s summary now records everything it was asked for (the worlds, the arms and budgets of each figure, the storyboard's cell) and, for Fig. 2a, the arms that define the cohort and its cells. A snapshot is built from the summary alone, so the site cannot disagree with the report on which cells a curve is drawn on.
+  - `mda/cli.py`: `mda-impl report --site DIR [--title TEXT] [--overwrite]`. The report is written to `--out` as before, and with `--site` the figures are also drawn as PNG and PDF. `--title` and `--overwrite` without `--site`, a bad name and an existing snapshot exit with 2 before the report is computed.
+  - **The JS**, `web/assets/js/`: seven plain ES modules, with no framework and no bundler. `data.js` fetches the files, refuses another schema and decodes the tables; `format.js` writes numbers and dates; `dom.js` builds elements; `figures.js` builds each chart's Vega-Lite 5 spec and draws it with vega-embed; `sections.js` has the sections that both pages show; `index.js` and `snapshot.js` are the pages. The JS formats and draws, and computes no statistic.
+    - **Third-party code.** Vega 5.33.1, Vega-Lite 5.23.0 and vega-embed 6.29.0, from jsDelivr, each at an exact version with its SHA-384 hash (subresource integrity), which the browser checks. Nothing else. Without them the pages still show every table, and say that the charts are not drawn.
+    - **Untrusted text.** Law names and expressions were written by an LLM. They are put into the page as text nodes, never parsed as HTML; no module uses `innerHTML`, which a test checks.
+    - **Curves** (Figs. 2a, 6, 7 and each seed of a world): lines with markers and 95% bands on a log axis, or a rate on a linear one. A series keeps the hue, line style and marker of the static figure, so it is never told apart by colour alone; the hues are read from the stylesheet at their light or dark step. A legend whose entries hide and show their series; labels at the ends of the lines when they fit without touching, else the legend alone; one tooltip at the budget nearest the pointer with every series' value and interval; a cross at the top for a value that is not finite. Fig. 7's two panels share their axis.
+    - **The storyboard** (Fig. 2b) of any cell of the storyboard's arm, chosen by world and seed, opening on the report's cell: the stacked weights of the top laws, with each law's expression in the tooltip and each expansion marked with the laws it kept; below, the nMSLE and the pool size, each a chart of its own on the same budgets. The paper draws these two on one panel with two axes; here each has its own scale, since a second axis invents a relation between two measures. The static figure keeps the paper's layout.
+    - **Pass rates:** a table with each rate's interval drawn as a bar, the paper's value marked on it. **Passes by world:** a table of seeds passed per world and arm at a chosen budget, on a one-hue ramp with the count printed; a world's name opens it below.
+    - **Table views.** Every chart has its numbers as a table under it, so nothing is shown by a tooltip alone, and a reader without a pointer has everything.
+  - **The CSS**, `web/assets/site.css`: one stylesheet. Its colours are tokens on `:root`, with the dark theme under `prefers-color-scheme`; the figures' colours are the dataviz palette that `report` draws with, at each hue's light or dark step. The sets drawn together pass the palette's validator in both themes (Fig. 2a's four lines, Fig. 7's three, and the storyboard's five on adjacent pairs). The layout works from 390 px, with no horizontal scroll of the page: a wide table scrolls in its own box.
+  - **Deployment**, `.github/workflows/pages.yml`. A `check` job runs `tests/test_site.py` and parses every JS module with `node --check`; it runs on a pull request that touches the site, and before any deployment. A `deploy` job uploads `web/` (`actions/upload-pages-artifact@v5`) and deploys it (`actions/deploy-pages@v5`), on a push to `main` that touches `web/**`, or by hand, and on `main` only (§13, "Publishing").
+  - The README links the site and has a section on it. Local preview: `python -m http.server -d web`; the pages fetch their data, so opening them as `file://` does not work.
 - **Dependencies.** None in Python. The JS libraries are pinned in the HTML.
-- **Tests.** `tests/test_site.py`, in pytest, which needs no browser:
-  - A snapshot of a runs dir of toy arms: every number in `data/*.json` equals `summary.json`'s, every file has its `schema`, and every static figure the data names exists.
-  - Provenance: the fields listed above, read from the toy arms' manifests, and none of the fields that stay private.
-  - `--site` refuses an existing snapshot dir without `--overwrite`, and adds the snapshot to `web/results/index.json`.
-  - The site's files: every local link and `src` in `web/*.html` resolves, every snapshot in `index.json` has its data, and every third-party script has a pinned version.
-  - The JS is checked by hand, not by a test runner: in a browser, at desktop and phone widths, in light and dark themes, on the toy snapshot and then on the pilot's, before the first snapshot is published.
+- **Tests.** `tests/test_site.py`, 54 tests in about 55 s, with no browser:
+  - On a runs dir of five toy arms with manifests (run logs with pools, a SciLab-shaped arm, an ICL-shaped one, cells without a log, failed and not run), published once: every row of the pass rates, curves, contrasts, cohorts and series equals the report's `summary.json`, and there is no other row; the static figures are the report's files byte for byte; every file has the schema and is strict JSON.
+  - The per-cell values equal the logs', an infinite error as `"inf"` and an ICL arm's passes as null; the storyboards equal `storyboard` on each cell's log, the rest of the laws as the row of rank null; they follow the report's storyboard cell and budgets, and an arm without run logs has none; the passes cover every cell of the grid, a missing log as null, and add up to the pass rates' counts.
+  - The paper's numbers equal the constants of `mda.analysis`, with their units, budgets and places; ours name them for the paper's arms at the paper's budget, and not for another pair, another backend or another budget.
+  - Provenance: the snapshot, the code, the grid and the settings (also settings other than the defaults); an arm's fields read from its manifest, the totals summed over its runs, a cell failed only when the last run that ran it failed and it has no log; an out dir without a manifest; and a manifest written by `run_grid` itself. No published file holds a command line, a cache path, a batch ID or the runs dir's path, also for an arm given by path. The code's state, on a git repository made by the test: the commit; clean with snapshots written or half written in the results dir and its index changed, and through two `write_snapshot` in a row; dirty with a changed page or module; nothing set apart when the results dir is outside the checkout or is all of it; and nulls outside a checkout.
+  - Refusals, each leaving the results dir byte for byte as it was: an existing snapshot without `overwrite`, six bad names, four unreadable indexes, two arms with one name, an unreadable manifest, and a failure halfway through, also while overwriting. The index is newest first, replaces an entry of the same name, and defaults a title to the name.
+  - The CLI writes a snapshot with PNG and PDF figures whatever `--format` says, refuses before the report is computed, and keeps its formats without `--site`.
+  - The site's files: every local link, script and stylesheet of `web/*.html` resolves inside `web/`; the modules import only each other and never use `innerHTML`; each third-party script is a jsDelivr file at an exact version with its hash; and every snapshot in `results/index.json` has its directory and data, and every directory its entry.
+  - These were checked by breaking `site.py` and the report's part of `cli.py` on purpose, one edit at a time, 114 edits in all. The first version of the tests failed for 78 of the first 92. Of the 14 that survived, four showed code that did nothing: a second check of the arms before the paper's number is named, which the lookup of the number already makes; a sort of budgets that are already in order; a broad `except` that hid whether the storyboard's arm has run logs; and `allow_nan=False` when the files are written. The first two were removed, the third became an explicit check, and the fourth is kept as a guard behind `_strict`: it is the one edit that no test fails for. The other ten showed what the tests did not look at: settings other than the defaults (the interval's level, the ratio method, the contrasts' budget), a missing arm given by path, a cell whose status differs between two runs, a cell recorded as failed whose log is there, a log outside the grid, batch totals over two runs, the order in which the spare styles are given, and a temporary directory left by a killed run. Tests were added for each. Twelve more edits, to the code that had changed and to the swap of an overwritten snapshot, found two more gaps: a directory set aside by a killed overwrite, and the old snapshot left aside after one. Ten more went to `_code_state`, written after the dry run below; one survives, taking the state after the snapshot is built instead of before, which changes nothing since the snapshot is built inside the directory set apart. Every other edit but the guard's now fails at least one test.
+- **Checked in a browser,** by hand, since no test runs the JS: headless Chrome, at 390, 768 and 1280 px, in the light and dark themes, on a snapshot of the full hybrid run (171 cells) and on one of seven toy arms that has every figure. No console error and no failed request; no horizontal scroll of the page at any width; the legend's entries hide and show their series; the tooltip lists every series at the budget; a world chosen in the table of passes opens below, and the address follows; the pages say so when there is no snapshot, when the name is not a snapshot's, and when the chart libraries are blocked, in which case the tables open. Three defects were found this way and fixed: on a phone, a visually hidden header inside a scrolled table widened the page; the end labels' room was counted twice, which narrowed the plot; and a chart with end labels lost its y axis.
+- **Measured.** The snapshot of the full hybrid run, one arm on 171 cells: 67 files and 1.4 MB, of which the 57 world files are about 16 KB each and none is over 400 KB; `mda-impl report --site` took 11 s for the report and the snapshot. A dry run wrote it into this checkout's `web/results/`, where the tests of the site's files pass with it, and removed it again. It found a defect: the snapshot's own files made the working tree dirty, so every snapshot would have warned of uncommitted changes. The code's state is now taken with the snapshots' directory set apart.
+- **Remaining.**
+  - Once, by hand: Settings → Pages → Source: GitHub Actions. The `deploy` job has not run: it runs on `main` alone.
+  - The first snapshot and the write-up's results, on `exp/chembench` (§13). The front page's prose is a first version, which the write-up revises.
 - **Done when** the hybrid pilot's snapshot is on the live site.
 
 ## Milestones
