@@ -422,7 +422,7 @@ def test_series_have_the_styles_and_labels_of_the_static_figures(published):
     assert by_key[("fig6", "hybrid")]["label"] == "MDA hybrid ℳ-open"  # no TeX on the site
     assert by_key[("fig6", "fixed")]["hue"] == "grey"
     assert by_key[("fig7", "BIC (fitted τ)")]["hue"] == "red"
-    assert by_key[("fig7", "BIC, fixed library")]["label"] == "BIC, fixed library"
+    assert by_key[("fig7", "BIC, fixed library")]["label"] == "MDA fixed library"
 
 
 def test_static_figures_are_the_report_s_files(published):

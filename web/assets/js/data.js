@@ -65,6 +65,13 @@ export async function loadNotes(name) {
   }
 }
 
+// Legend labels that replace the ones a snapshot was written with, per figure and series. A
+// snapshot is not rewritten, so a series renamed in `mda.analysis` is renamed here for the older ones
+const RELABEL = {
+  fig2a: { "icl-mda": "ICL + EIG (same designs as MDA)" },
+  fig7: { "BIC (fitted τ)": "MDA hybrid ℳ-open", "BIC, fixed library": "MDA fixed library" },
+};
+
 /**
  * One snapshot's data, but for its worlds' files, which `loadWorld` fetches when one is shown.
  * `entry` is the snapshot's entry of the index: a name that is not listed is never fetched.
@@ -85,7 +92,7 @@ export async function loadSnapshot(entry) {
     passRates: rows(aggregates.pass_rates, ["rate", "lo", "hi"]),
     curves: rows(aggregates.curves, estimate),
     contrasts: rows(aggregates.contrasts, estimate),
-    series: rows(aggregates.series),
+    series: rows(aggregates.series).map((s) => ({ ...s, label: RELABEL[s.figure]?.[s.series] ?? s.label })),
     cohorts: aggregates.cohorts,
     cohort: new Set(
       aggregates.cohorts.fig2a ? rows(aggregates.cohorts.fig2a.members).map((m) => cellKey(m.world, m.seed)) : [],

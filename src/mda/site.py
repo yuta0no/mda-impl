@@ -48,6 +48,7 @@ from mda.analysis import (
     FIG2A_LABELS,
     FIG6_ARMS,
     FIG6_LABELS,
+    FIG7_LABELS,
     GREEN,
     GREY,
     HEADLINE_BUDGET,
@@ -568,7 +569,7 @@ def _aggregates(s: Mapping[str, Any], figures: Sequence[Sequence[str]]) -> dict[
                     entry["ratio"],
                     f"nmsle_ratio/cma/random/{label}",
                 )
-        add_series("fig7", list(backends), {})
+        add_series("fig7", list(backends), FIG7_LABELS)
         cohorts["fig7"] = {"cells": fig7["cells"], "worlds": fig7["worlds"]}
 
     llms = s.get("llms", {})

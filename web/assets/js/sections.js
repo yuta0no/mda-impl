@@ -211,7 +211,8 @@ function curvesCard(snapshot, { figure, panel, title, sub, y, domainRows, height
 function contrastLabel(snapshot, r) {
   if (r.label) {
     // Fig. 7: a backend's arm with CMA-ES designs against its arm with random designs
-    return [`${r.label}: nMSLE ratio, CMA-ES / random designs`, el("span", { class: "arm-id" }, `${r.a} / ${r.b}`)];
+    const label = seriesOf(snapshot, "fig7", r.label)?.label ?? r.label;
+    return [`${label}: nMSLE ratio, CMA-ES / random designs`, el("span", { class: "arm-id" }, `${r.a} / ${r.b}`)];
   }
   const name = (arm) => seriesOf(snapshot, r.figure, arm)?.label ?? armLabel(snapshot, arm);
   const [a, b] = [name(r.a), name(r.b)];
@@ -394,9 +395,9 @@ export function fig7(snapshot) {
     el(
       "div",
       { class: "grid-2" },
-      panel("cma", "CMA-ES designs")?.element ??
+      panel("cma", "EIG")?.element ??
         el("p", { class: "empty" }, "No arm with CMA-ES designs has results in this snapshot."),
-      panel("random", "Random designs")?.element ??
+      panel("random", "random")?.element ??
         el("p", { class: "empty" }, "No arm with random designs has results in this snapshot yet."),
     ),
     cohort
