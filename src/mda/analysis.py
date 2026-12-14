@@ -680,11 +680,17 @@ _SPARE_STYLES = (Style(GREEN, "-", "s"), Style(RED, "--", "v"), Style(YELLOW, "-
 FIG2A_LABELS = {
     "hybrid": "MDA + EIG",
     "scilab": "SciLab: common validation",
-    "icl-mda": "ICL + MDA design",
+    "icl-mda": "ICL + EIG (same designs as MDA)",
     "icl-llm": "ICL + LLM design",
     "fixed": "MDA fixed library",
 }
 FIG6_LABELS = {"hybrid": "MDA hybrid $\\mathcal{M}$-open", "fixed": "MDA fixed library"}
+# Legend labels of the backends of Fig. 7, named after the arms rather than the paper's backends,
+# whose names stay the keys of the summary
+FIG7_LABELS = {
+    "BIC (fitted τ)": FIG6_LABELS["hybrid"],
+    "BIC, fixed library": FIG6_LABELS["fixed"],
+}
 
 
 @dataclass(frozen=True)
@@ -888,7 +894,7 @@ def plot_fig7(
     (right), on shared axes."""
     fig = _pyplot_free_figure(figsize=(9.0, 3.8))
     left, right = fig.subplots(1, 2, sharey=True)
-    for ax, series, title in ((left, cma, "CMA-EIG designs"), (right, random, "Random designs")):
+    for ax, series, title in ((left, cma, "EIG"), (right, random, "random")):
         for s in series:
             _draw_series(ax, s)
         _tidy(ax)
@@ -1516,7 +1522,7 @@ def _fig7(
                 est = aggregate_nmsle(
                     nmsle_values(arms[name], common, at), cw, at, how="cell", **boot
                 )
-                panels[panel].append(Series(label, est, styles[label]))
+                panels[panel].append(Series(FIG7_LABELS.get(label, label), est, styles[label]))
                 entry[panel + "_curve"] = est.to_dict()
         if cma in arms and rnd in arms:
             lacking = [n for n in (cma, rnd) if not evaluated_budgets(arms[n], [headline])]
